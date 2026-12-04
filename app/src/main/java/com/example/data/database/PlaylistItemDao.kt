@@ -26,6 +26,9 @@ interface PlaylistItemDao {
     @Query("SELECT url FROM playlist_items")
     suspend fun getAllUrls(): List<String>
 
+    @Query("SELECT * FROM playlist_items WHERE type IN ('movie', 'series')")
+    suspend fun getVodAndSeriesItems(): List<PlaylistItem>
+
     @Query("SELECT title FROM playlist_items WHERE title IN (:titles)")
     suspend fun getExistingTitles(titles: List<String>): List<String>
 

@@ -7,10 +7,30 @@ import android.net.Uri
 import android.widget.Toast
 import com.example.data.model.PlaylistItem
 
+private fun String?.isValidTitleLogoCandidate(item: PlaylistItem): Boolean {
+    val trimmed = this?.trim().orEmpty()
+    if (trimmed.isEmpty()) return false
+    if (trimmed == item.logoUrl?.trim() ||
+        trimmed == item.posterUrl?.trim() ||
+        trimmed == item.backdropUrl?.trim()
+    ) {
+        return false
+    }
+    if (trimmed.contains("image.tmdb.org", ignoreCase = true) && trimmed.endsWith(".jpg", ignoreCase = true)) {
+        return false
+    }
+    return true
+}
+
 fun PlaylistItem.getEffectiveTitleLogoUrl(): String? {
-    if (!titleLogoUrl.isNullOrEmpty()) return titleLogoUrl.toOriginalTmdbUrl()
-    if (!clearLogoUrl.isNullOrEmpty()) return clearLogoUrl.toOriginalTmdbUrl()
-    if (!logo.isNullOrEmpty() && (logo.endsWith(".png", ignoreCase = true) || logo.contains("clearlogo", ignoreCase = true) || logo.contains("logo", ignoreCase = true))) {
+    if (titleLogoUrl.isValidTitleLogoCandidate(this)) return titleLogoUrl!!.toOriginalTmdbUrl()
+    if (clearLogoUrl.isValidTitleLogoCandidate(this)) return clearLogoUrl!!.toOriginalTmdbUrl()
+    if (logo.isValidTitleLogoCandidate(this) &&
+        (logo!!.endsWith(".png", ignoreCase = true) ||
+            logo.endsWith(".svg", ignoreCase = true) ||
+            logo.contains("clearlogo", ignoreCase = true) ||
+            logo.contains("image.tmdb.org", ignoreCase = true))
+    ) {
         return logo.toOriginalTmdbUrl()
     }
 
@@ -37,14 +57,15 @@ fun PlaylistItem.getEffectiveTitleLogoUrl(): String? {
         else -> null
     }
 
-    return (matched ?: logoUrl.takeIf { !it.isNullOrEmpty() } ?: backdropUrl.takeIf { !it.isNullOrEmpty() })?.toOriginalTmdbUrl()
+    return matched?.toOriginalTmdbUrl()
 }
 
 fun String.toOriginalTmdbUrl(): String {
     if (this.contains("image.tmdb.org/t/p/")) {
         val filename = this.substringAfterLast("/")
         if (filename.isNotEmpty()) {
-            return "https://image.tmdb.org/t/p/w1280/$filename"
+            val size = if (filename.endsWith(".svg", ignoreCase = true)) "original" else "w1280"
+            return "https://image.tmdb.org/t/p/$size/$filename"
         }
     }
     return this
