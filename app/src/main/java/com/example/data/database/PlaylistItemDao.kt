@@ -150,6 +150,9 @@ interface PlaylistItemDao {
     @Update
     suspend fun updateItems(items: List<PlaylistItem>)
 
+    @Query("UPDATE playlist_items SET metadataLoaded = 0 WHERE type IN ('movie', 'series') AND lastMetadataUpdate < :cutoff")
+    suspend fun invalidateStaleMetadata(cutoff: Long)
+
     @Query("""
         SELECT * FROM playlist_items 
         WHERE type = :type AND groupName = :groupName 

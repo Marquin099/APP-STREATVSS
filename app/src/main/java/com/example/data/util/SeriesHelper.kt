@@ -57,17 +57,23 @@ fun PlaylistItem.cleanSeriesName(): String {
 
     clean = clean.trim()
 
-    // Robust Regex to match and remove episode/season patterns and anything after them
-    // This is extremely aggressive and cleans up "S01E01", "S1E1", "S01 E01", "S01 - E01", "Temporada XX", "Temp XX", "Episódio XX", "Ep XX", "Capítulo XX", etc.
-    val patternsToTruncate = listOf(
-        Regex("(?i)\\s*[-–—:|•·/]*\\s*\\b(s\\d{1,2}\\s?e\\d{1,2}|s\\d{1,2}\\s?-\\s?e\\d{1,2}|s\\d{1,2}\\b|e\\d{1,2}\\b|\\d{1,2}x\\d{1,2})\\b.*"),
-        Regex("(?i)\\s*[-–—:|•·/]*\\s*\\b(temporada|temp|season|capítulo|capitulo|cap|episódio|episodio|ep)\\s*\\.?\\s*\\d+.*"),
-        Regex("(?i)\\s*[-–—:|•·/]*\\s*\\bpart\\s*\\d+.*"),
-        Regex("(?i)\\s*[-–—:|•·/]*\\s*\\bparte\\s*\\d+.*"),
-        Regex("(?i)\\s*[-–—:|•·/]*\\s*\\d+\\s*ª\\s*(temporada|temp).*"),
-        Regex("(?i)\\s*-\\s*\\d+\\s*$"),
-        Regex("\\s+\\d+\\s*$")
-    )
+    val isEpisodeItem = type == "series_episode"
+
+    // Robust Regex to match and remove episode/season patterns and anything after them.
+    // IMPORTANT: Never strip bare trailing numbers (like "Emergência 53", "Brooklyn 99", "Station 19", "Toy Story 4")
+    // from series or movie titles — only strip bare trailing episode numbers on actual episode entries.
+    val patternsToTruncate = buildList {
+        add(Regex("(?i)\\s*[-–—:|•·/]*\\s*\\b(s\\d{1,2}\\s?e\\d{1,2}|s\\d{1,2}\\s?-\\s?e\\d{1,2}|s\\d{1,2}\\b|\\d{1,2}x\\d{1,2})\\b.*"))
+        add(Regex("(?i)\\s*[-–—:|•·/]*\\s*\\b(temporada|temp|season|capítulo|capitulo|cap|episódio|episodio|ep)\\s*\\.?\\s*\\d+.*"))
+        add(Regex("(?i)\\s*[-–—:|•·/]*\\s*\\d+\\s*ª\\s*(temporada|temp).*"))
+        if (isEpisodeItem) {
+            add(Regex("(?i)\\s*[-–—:|•·/]*\\s*\\be\\d{1,2}\\b.*"))
+            add(Regex("(?i)\\s*[-–—:|•·/]*\\s*\\bpart\\s*\\d+.*"))
+            add(Regex("(?i)\\s*[-–—:|•·/]*\\s*\\bparte\\s*\\d+.*"))
+            add(Regex("(?i)\\s*-\\s*\\d+\\s*$"))
+            add(Regex("\\s+\\d+\\s*$"))
+        }
+    }
 
     // Find the earliest match of any truncate pattern and truncate everything after it
     var earliestMatchIndex = -1
@@ -83,8 +89,8 @@ fun PlaylistItem.cleanSeriesName(): String {
 
     if (earliestMatchIndex != -1) {
         clean = clean.substring(0, earliestMatchIndex).trim()
-    } else {
-        // Fallback: remove matches using replacement
+    } else if (isEpisodeItem) {
+        // Fallback: remove matches using replacement (only for episode entries)
         for (regex in seasonEpPatternsRegex) {
             clean = clean.replace(regex, "")
             clean = clean.trim()
@@ -105,7 +111,7 @@ fun groupSeriesList(list: List<PlaylistItem>): List<PlaylistItem> {
     // Efficiently clean and group series in a single O(N) pass using a LinkedHashMap
     val groupedMap = java.util.LinkedHashMap<String, PlaylistItem>()
     for (item in list) {
-        val cleanedTitle = item.cleanTitle ?: item.cleanSeriesName()
+        val cleanedTitle = item.cleanSeriesName()
         val key = item.groupName + ":::" + cleanedTitle.trim().lowercase()
         if (!groupedMap.containsKey(key)) {
             groupedMap[key] = item.copy(title = cleanedTitle, cleanTitle = cleanedTitle)

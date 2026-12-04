@@ -1,6 +1,8 @@
 package com.example
 
 import com.example.data.repository.IPTVRepository
+import com.example.data.util.cleanSeriesName
+import com.example.data.util.groupSeriesList
 import com.example.ui.components.getEffectiveTitleLogoUrl as componentsTitleLogo
 import com.example.ui.screens.getEffectiveTitleLogoUrl as screensTitleLogo
 import org.json.JSONArray
@@ -394,6 +396,85 @@ class TmdbMatchingTest {
         assertEquals(
             "https://image.tmdb.org/t/p/w500/veronika_logo.png",
             itemWithRealClearLogo.screensTitleLogo()
+        )
+    }
+
+    @Test
+    fun `Emergencia 53 preserves trailing number and rejects Emergencia Radioativa`() {
+        val emergencia53Series = com.example.data.model.PlaylistItem(
+            id = 10099999,
+            title = "Emergência 53",
+            cleanTitle = "Emergência", // stale poisoned cleanTitle from legacy cleaner
+            url = "http://panel.example.com/series/user/pass/99999.mp4",
+            groupName = "Séries | GloboPlay",
+            type = "series"
+        )
+        assertEquals("Emergência 53", emergencia53Series.cleanSeriesName())
+
+        val grouped = groupSeriesList(listOf(emergencia53Series))
+        assertEquals(1, grouped.size)
+        assertEquals("Emergência 53", grouped.first().title)
+        assertEquals("Emergência 53", grouped.first().cleanTitle)
+
+        // Episode entry should strip S01E01 while keeping "53"
+        val episodeItem = emergencia53Series.copy(
+            title = "Emergência 53 S01E02",
+            type = "series_episode"
+        )
+        assertEquals("Emergência 53", episodeItem.cleanSeriesName())
+
+        // TMDB candidate validation must reject "Emergência Radioativa" (Netflix 2026) for "Emergência 53"
+        val emergenciaRadioativa = JSONObject(
+            """
+            {
+              "id": 999888,
+              "name": "Emergência Radioativa",
+              "original_name": "Emergência Radioativa",
+              "first_air_date": "2026-01-01",
+              "origin_country": ["BR"],
+              "original_language": "pt",
+              "popularity": 85.0
+            }
+            """.trimIndent()
+        )
+        val emergencia53Tmdb = JSONObject(
+            """
+            {
+              "id": 777666,
+              "name": "Emergência 53",
+              "original_name": "Emergência 53",
+              "first_air_date": "2026-05-01",
+              "origin_country": ["BR"],
+              "original_language": "pt",
+              "popularity": 12.0
+            }
+            """.trimIndent()
+        )
+
+        val onlyWrongCandidate = JSONArray().apply { put(emergenciaRadioativa) }
+        assertNull(
+            IPTVRepository.selectBestValidatedTmdbCandidate(
+                results = onlyWrongCandidate,
+                searchTitles = listOf("Emergência 53"),
+                expectedYear = null,
+                isSeries = true,
+                groupNameHint = "Séries | GloboPlay"
+            )
+        )
+
+        val bothCandidates = JSONArray().apply {
+            put(emergenciaRadioativa)
+            put(emergencia53Tmdb)
+        }
+        assertEquals(
+            777666,
+            IPTVRepository.selectBestValidatedTmdbCandidate(
+                results = bothCandidates,
+                searchTitles = listOf("Emergência 53"),
+                expectedYear = null,
+                isSeries = true,
+                groupNameHint = "Séries | GloboPlay"
+            )?.optInt("id")
         )
     }
 }

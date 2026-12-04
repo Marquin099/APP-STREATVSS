@@ -169,6 +169,8 @@ fun VideoPlayerScreen(
         onBack()
     }
 
+    var resolvedPlayUrl by remember(item.url) { mutableStateOf(item.url) }
+
     // Set MediaItem and check resume progress
     LaunchedEffect(item.url) {
         val initialUrl = if (item.url.isBlank() || item.url == "http://streatv.elementfx.com/get.php" || item.url.endsWith("/get.php")) {
@@ -195,15 +197,18 @@ fun VideoPlayerScreen(
                 item.url
             }
         }
+        resolvedPlayUrl = initialUrl
 
         android.util.Log.d("VideoPlayerScreen", "Preparing playUrl for item: ${item.title}, type: ${item.type}, url: $initialUrl")
         val progress = viewModel.getWatchProgress(item)
         if (progress != null && progress.position > 2000L) { // Only prompt if watched more than 2 seconds
             savedProgress = progress
             showResumeDialog = true
-            vlcPlayerManager.playUrl(initialUrl)
-            vlcPlayerManager.pause()
-            vlcPlayerManager.seekTo(progress.position)
+            vlcPlayerManager.playUrl(
+                url = initialUrl,
+                startPaused = true,
+                initialPositionMs = progress.position
+            )
         } else {
             vlcPlayerManager.playUrl(initialUrl)
         }
@@ -231,7 +236,9 @@ fun VideoPlayerScreen(
                     vlcPlayerManager.pause()
                 }
                 Lifecycle.Event.ON_RESUME -> {
-                    vlcPlayerManager.play()
+                    if (!showResumeDialog && vlcPlayerManager.mediaPlayer?.media != null) {
+                        vlcPlayerManager.play()
+                    }
                 }
                 else -> {}
             }
@@ -1114,7 +1121,7 @@ fun VideoPlayerScreen(
                             Button(
                                 onClick = {
                                     errorMessage = null
-                                    vlcPlayerManager.playUrl(item.url)
+                                    vlcPlayerManager.playUrl(resolvedPlayUrl)
                                 },
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = Color(0xFFE50914)

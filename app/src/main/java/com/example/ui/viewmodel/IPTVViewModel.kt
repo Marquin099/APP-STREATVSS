@@ -603,6 +603,8 @@ class IPTVViewModel(application: Application) : AndroidViewModel(application) {
             _selectedTab.value = tab
             focusedCategoryIndex = 0
             mainScrollPosition = 0
+            channelsGridScrollIndex = 0
+            channelsGridScrollOffset = 0
         }
     }
 
@@ -612,6 +614,8 @@ class IPTVViewModel(application: Application) : AndroidViewModel(application) {
 
     private var previousScreen: Screen? = null
     var mainScrollPosition: Int = 0
+    var channelsGridScrollIndex: Int = 0
+    var channelsGridScrollOffset: Int = 0
     var lastClickedItemId: Int? = null
     var redirectDetailOnPlayerExit: PlaylistItem? = null
 

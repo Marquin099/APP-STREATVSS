@@ -154,33 +154,57 @@ fun DetailScreen(
     val isVideoReady = vlcPlayerManager.isVideoReady
     var isMuted by remember { mutableStateOf(true) }
 
-    LaunchedEffect(item) {
+    LaunchedEffect(item, seasons) {
         val activeServerUrl = viewModel.getSavedServerUrl()
         val creds = viewModel.getSavedCredentials()
         val user = creds.first ?: ""
         val pass = creds.second ?: ""
 
-        val initialUrl = if (item.url.isBlank() || item.url == "http://streatv.elementfx.com/get.php" || item.url.endsWith("/get.php")) {
-            val samples = listOf(
-                "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4",
-                "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ElephantsDream.mp4",
-                "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/Sintel.mp4",
-                "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/TearsOfSteel.mp4",
-                "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4",
-                "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerEscapes.mp4",
-                "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerFun.mp4",
-                "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerJoyrides.mp4"
-            )
-            samples[Math.abs(item.id.hashCode()) % samples.size]
-        } else {
-            if (activeServerUrl.isNotEmpty() && user.isNotEmpty() && pass.isNotEmpty()) {
-                com.example.ui.components.rewriteUrlWithActiveCredentials(item.url, activeServerUrl, user, pass)
-            } else {
-                item.url
+        val isMockUrl = item.url.isBlank() || item.url == "http://streatv.elementfx.com/get.php" || item.url.endsWith("/get.php")
+        val previewCandidateUrl = when {
+            isMockUrl -> {
+                val samples = listOf(
+                    "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4",
+                    "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ElephantsDream.mp4",
+                    "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/Sintel.mp4",
+                    "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/TearsOfSteel.mp4",
+                    "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4",
+                    "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerEscapes.mp4",
+                    "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerFun.mp4",
+                    "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerJoyrides.mp4"
+                )
+                samples[Math.abs(item.id.hashCode()) % samples.size]
+            }
+            item.type == "series" -> {
+                // Series container URLs (/series/user/pass/<seriesId>.mp4) are not playable streams;
+                // only preview once a real episode playUrl is resolved.
+                val firstEpisodeUrl = seasons
+                    .firstOrNull()
+                    ?.episodes
+                    ?.firstOrNull { it.isReleased && !it.playUrl.isNullOrBlank() }
+                    ?.playUrl
+                if (!firstEpisodeUrl.isNullOrBlank() && firstEpisodeUrl != item.url) {
+                    if (activeServerUrl.isNotEmpty() && user.isNotEmpty() && pass.isNotEmpty()) {
+                        com.example.ui.components.rewriteUrlWithActiveCredentials(firstEpisodeUrl, activeServerUrl, user, pass)
+                    } else {
+                        firstEpisodeUrl
+                    }
+                } else {
+                    null
+                }
+            }
+            else -> {
+                if (activeServerUrl.isNotEmpty() && user.isNotEmpty() && pass.isNotEmpty()) {
+                    com.example.ui.components.rewriteUrlWithActiveCredentials(item.url, activeServerUrl, user, pass)
+                } else {
+                    item.url
+                }
             }
         }
 
-        vlcPlayerManager.playUrl(initialUrl)
+        if (!previewCandidateUrl.isNullOrBlank() && !isVideoReady) {
+            vlcPlayerManager.playUrl(previewCandidateUrl)
+        }
     }
 
     // Handle lifecycle pause/resume/release
@@ -256,6 +280,7 @@ fun DetailScreen(
             coroutineScope.launch {
                 val lastEp = viewModel.getLastWatchedEpisode(item.id)
                 if (lastEp != null) {
+                    vlcPlayerManager.stop()
                     viewModel.navigateTo(
                         Screen.Player(
                             item.copy(
@@ -270,6 +295,7 @@ fun DetailScreen(
                     if (firstEp != null) {
                         val seasonName = currentSeason?.name ?: "Temporada 1"
                         if (!firstEp.playUrl.isNullOrBlank()) {
+                            vlcPlayerManager.stop()
                             viewModel.saveLastWatchedEpisode(item.id, "S01E01: ${firstEp.title}", firstEp.playUrl)
                             viewModel.navigateTo(
                                 Screen.Player(
@@ -282,6 +308,7 @@ fun DetailScreen(
                         } else {
                             val realItem = viewModel.findRealEpisodeItem(item.title, seasonName, 0, firstEp.title)
                             if (realItem != null) {
+                                vlcPlayerManager.stop()
                                 viewModel.saveLastWatchedEpisode(item.id, "S01E01: ${firstEp.title}", realItem.url)
                                 viewModel.navigateTo(
                                     Screen.Player(
@@ -292,7 +319,8 @@ fun DetailScreen(
                                 )
                             } else {
                                 val realSeries = viewModel.verifyAndGetRealPlaylistItem(item)
-                                if (realSeries != null) {
+                                if (realSeries != null && (realSeries.type != "series" || realSeries.url != item.url)) {
+                                    vlcPlayerManager.stop()
                                     viewModel.saveLastWatchedEpisode(item.id, "S01E01: ${firstEp.title}", realSeries.url)
                                     viewModel.navigateTo(
                                         Screen.Player(
@@ -315,6 +343,7 @@ fun DetailScreen(
         } else {
             coroutineScope.launch {
                 val realMovie = viewModel.verifyAndGetRealPlaylistItem(item)
+                vlcPlayerManager.stop()
                 if (realMovie != null) {
                     viewModel.navigateTo(Screen.Player(realMovie))
                 } else {
@@ -687,6 +716,7 @@ fun DetailScreen(
                                                 val seasonName = currentSeason?.name ?: "Temporada ${selectedSeasonIndex + 1}"
                                                 coroutineScope.launch {
                                                     if (!ep.playUrl.isNullOrBlank()) {
+                                                        vlcPlayerManager.stop()
                                                         viewModel.saveLastWatchedEpisode(item.id, episodeTitle, ep.playUrl)
                                                         viewModel.navigateTo(
                                                             Screen.Player(
@@ -699,6 +729,7 @@ fun DetailScreen(
                                                     } else {
                                                         val realItem = viewModel.findRealEpisodeItem(item.title, seasonName, index, ep.title)
                                                         if (realItem != null) {
+                                                            vlcPlayerManager.stop()
                                                             viewModel.saveLastWatchedEpisode(item.id, episodeTitle, realItem.url)
                                                             viewModel.navigateTo(
                                                                 Screen.Player(
@@ -709,7 +740,8 @@ fun DetailScreen(
                                                             )
                                                         } else {
                                                             val realSeries = viewModel.verifyAndGetRealPlaylistItem(item)
-                                                            if (realSeries != null) {
+                                                            if (realSeries != null && (realSeries.type != "series" || realSeries.url != item.url)) {
+                                                                vlcPlayerManager.stop()
                                                                 viewModel.saveLastWatchedEpisode(item.id, episodeTitle, realSeries.url)
                                                                 viewModel.navigateTo(
                                                                     Screen.Player(

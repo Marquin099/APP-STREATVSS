@@ -696,9 +696,16 @@ private fun LiveChannelsTabContent(
     val savedCategoryIndex = viewModel.getSelectedCategoryIndex("Canais")
 
     val initialCategoryIndex = remember(viewModel.lastClickedItemId, availableCategories, groupedChannels) {
-        if (viewModel.lastClickedItemId != null) {
+        val lastId = viewModel.lastClickedItemId
+        if (lastId != null) {
+            if (!savedCategoryName.isNullOrBlank() &&
+                groupedChannels[savedCategoryName]?.any { it.id == lastId } == true
+            ) {
+                val idx = availableCategories.indexOf(savedCategoryName)
+                if (idx >= 0) return@remember idx
+            }
             val foundCat = availableCategories.indexOfFirst { cat ->
-                groupedChannels[cat]?.any { it.id == viewModel.lastClickedItemId } == true
+                groupedChannels[cat]?.any { it.id == lastId } == true
             }
             if (foundCat >= 0) return@remember foundCat
         }
@@ -721,14 +728,44 @@ private fun LiveChannelsTabContent(
         groupedChannels[activeCategory] ?: emptyList()
     }
 
+    val clickedIndex = remember(channelItems, viewModel.lastClickedItemId) {
+        val id = viewModel.lastClickedItemId
+        if (id != null) channelItems.indexOfFirst { it.id == id } else -1
+    }
+
     val coroutineScope = rememberCoroutineScope()
     val categoryListState = rememberLazyListState()
-    val channelGridState = rememberLazyGridState()
+    val hasSavedGridScroll = clickedIndex >= 0 && (viewModel.channelsGridScrollIndex > 0 || viewModel.channelsGridScrollOffset > 0)
+    val channelGridState = rememberLazyGridState(
+        initialFirstVisibleItemIndex = when {
+            hasSavedGridScroll -> viewModel.channelsGridScrollIndex
+            clickedIndex >= 0 -> clickedIndex
+            else -> 0
+        },
+        initialFirstVisibleItemScrollOffset = if (hasSavedGridScroll) viewModel.channelsGridScrollOffset else 0
+    )
     val firstChannelFocusRequester = remember { FocusRequester() }
 
     LaunchedEffect(initialCategoryIndex) {
         if (initialCategoryIndex in availableCategories.indices) {
             categoryListState.scrollToItem(initialCategoryIndex)
+        }
+    }
+
+    LaunchedEffect(clickedIndex, activeCategory) {
+        if (clickedIndex >= 0 && viewModel.lastClickedItemId != null) {
+            delay(30)
+            val visibleInfo = channelGridState.layoutInfo.visibleItemsInfo.find { it.index == clickedIndex }
+            val viewportEnd = channelGridState.layoutInfo.viewportEndOffset
+            val viewportStart = channelGridState.layoutInfo.viewportStartOffset
+            val isFullyVisible = visibleInfo != null &&
+                visibleInfo.offset.y >= viewportStart &&
+                (visibleInfo.offset.y + visibleInfo.size.height) <= viewportEnd
+            if (!isFullyVisible) {
+                try {
+                    channelGridState.scrollToItem(clickedIndex)
+                } catch (e: Exception) { }
+            }
         }
     }
 
@@ -814,6 +851,8 @@ private fun LiveChannelsTabContent(
                             )
                             .clickable {
                                 selectedCategoryIndex = idx
+                                viewModel.channelsGridScrollIndex = 0
+                                viewModel.channelsGridScrollOffset = 0
                                 coroutineScope.launch {
                                     try {
                                         channelGridState.scrollToItem(0)
@@ -823,6 +862,10 @@ private fun LiveChannelsTabContent(
                             .onFocusChanged { focusState ->
                                 isCategoryFocused = focusState.isFocused
                                 if (focusState.isFocused) {
+                                    if (selectedCategoryIndex != idx) {
+                                        viewModel.channelsGridScrollIndex = 0
+                                        viewModel.channelsGridScrollOffset = 0
+                                    }
                                     selectedCategoryIndex = idx
                                 }
                             }
@@ -847,6 +890,8 @@ private fun LiveChannelsTabContent(
                                         }
                                         Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
                                             selectedCategoryIndex = idx
+                                            viewModel.channelsGridScrollIndex = 0
+                                            viewModel.channelsGridScrollOffset = 0
                                             coroutineScope.launch {
                                                 try {
                                                     channelGridState.scrollToItem(0)
@@ -994,16 +1039,20 @@ private fun LiveChannelsTabContent(
                             val itemFocusRequester = remember { FocusRequester() }
                             val cardFocusRequester = if (idx == 0) firstChannelFocusRequester else itemFocusRequester
 
+                            var isCardFocused by remember { mutableStateOf(false) }
+
                             LaunchedEffect(isTargetToFocus) {
                                 if (isTargetToFocus) {
-                                    delay(100)
-                                    try {
-                                        cardFocusRequester.requestFocus()
-                                    } catch (e: Exception) { }
+                                    for (attempt in 0 until 12) {
+                                        if (isCardFocused || viewModel.lastClickedItemId != item.id) break
+                                        delay(if (attempt == 0) 60L else 50L)
+                                        try {
+                                            cardFocusRequester.requestFocus()
+                                        } catch (e: Exception) { }
+                                    }
                                 }
                             }
 
-                            var isCardFocused by remember { mutableStateOf(false) }
                             val cardScale by animateFloatAsState(
                                 targetValue = if (isCardFocused) 1.08f else 1.0f,
                                 animationSpec = spring(
@@ -1033,12 +1082,17 @@ private fun LiveChannelsTabContent(
                                         isCardFocused = focusState.isFocused
                                         if (focusState.isFocused) {
                                             onItemFocused(item)
+                                            if (viewModel.lastClickedItemId == item.id) {
+                                                viewModel.lastClickedItemId = null
+                                            }
                                         }
                                     }
                                     .clickable(
                                         interactionSource = remember { MutableInteractionSource() },
                                         indication = null
                                     ) {
+                                        viewModel.channelsGridScrollIndex = channelGridState.firstVisibleItemIndex
+                                        viewModel.channelsGridScrollOffset = channelGridState.firstVisibleItemScrollOffset
                                         onItemPlayOrDetail(item)
                                     }
                                     .onPreviewKeyEvent { keyEvent ->
@@ -1508,6 +1562,7 @@ private fun TopNavBarTabs(
             tabs.forEach { tab ->
                 val isSelected = selectedTab == tab
                 val tabFocusRequester = remember(tab) { FocusRequester() }
+                val tabInteractionSource = remember(tab) { MutableInteractionSource() }
 
                 Box(
                     modifier = Modifier
@@ -1559,11 +1614,14 @@ private fun TopNavBarTabs(
                                 }
                             } else false
                         }
-                        .clickable {
+                        .clickable(
+                            interactionSource = tabInteractionSource,
+                            indication = null
+                        ) {
                             isNavigatingTabsWithArrows = false
                             onTabSelected(tab)
                         }
-                        .focusable()
+                        .focusable(interactionSource = tabInteractionSource)
                         .padding(horizontal = 18.dp, vertical = 8.dp)
                 ) {
                     Text(
@@ -2994,7 +3052,7 @@ fun MoviesSeriesCategoryRow(
             var realSeasonsCount by remember(currentItem.id) { mutableStateOf<Int?>(null) }
             var realEpisodesCount by remember(currentItem.id) { mutableStateOf<Int?>(null) }
 
-            LaunchedEffect(currentItem.id) {
+            LaunchedEffect(currentItem.id, currentItem.tmdbId) {
                 if (currentItem.type == "series" && viewModel != null) {
                     try {
                         val seasonsList = viewModel.getRealSeasons(currentItem)
@@ -3192,9 +3250,7 @@ fun MovieSeriesCardItem(
                 .size(28.dp) // Ajuste a largura/altura conforme o tamanho ideal para o seu card
         )
 
-        val titleLogo = item.titleLogoUrl?.takeIf { it.isNotBlank() }
-            ?: item.logo?.takeIf { it.isNotBlank() }
-            ?: item.getEffectiveTitleLogoUrl()
+        val titleLogo = item.getEffectiveTitleLogoUrl()
 
         var isLogoFailed by remember(titleLogo) { mutableStateOf(false) }
 
@@ -4824,9 +4880,32 @@ fun PlaylistItem.hasNewSeasonRelease(): Boolean {
             title.contains("Dragon", ignoreCase = true)
 }
 
+private fun String?.isValidScreenTitleLogoCandidate(item: PlaylistItem): Boolean {
+    val trimmed = this?.trim().orEmpty()
+    if (trimmed.isEmpty()) return false
+    if (trimmed == item.logoUrl?.trim() ||
+        trimmed == item.posterUrl?.trim() ||
+        trimmed == item.backdropUrl?.trim()
+    ) {
+        return false
+    }
+    if (trimmed.contains("image.tmdb.org", ignoreCase = true) && trimmed.endsWith(".jpg", ignoreCase = true)) {
+        return false
+    }
+    return true
+}
+
 fun PlaylistItem.getEffectiveTitleLogoUrl(): String? {
-    if (!titleLogoUrl.isNullOrEmpty()) return titleLogoUrl
-    if (!logo.isNullOrEmpty()) return logo
+    if (titleLogoUrl.isValidScreenTitleLogoCandidate(this)) return titleLogoUrl!!.trim()
+    if (clearLogoUrl.isValidScreenTitleLogoCandidate(this)) return clearLogoUrl!!.trim()
+    if (logo.isValidScreenTitleLogoCandidate(this) &&
+        (logo!!.endsWith(".png", ignoreCase = true) ||
+            logo.endsWith(".svg", ignoreCase = true) ||
+            logo.contains("clearlogo", ignoreCase = true) ||
+            logo.contains("image.tmdb.org", ignoreCase = true))
+    ) {
+        return logo.trim()
+    }
 
     return when {
         title.contains("Passageiro do Mal", ignoreCase = true) || title.contains("Passenger", ignoreCase = true) -> "https://image.tmdb.org/t/p/original/2wdMrwQHQ28q69IMvqmc3SUAL8W.png"
