@@ -42,6 +42,12 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    override fun onStop() {
+        super.onStop()
+        com.example.ui.components.TrailerPlaybackPool.background()
+    }
 }
 
 @Composable

@@ -54,6 +54,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.ui.res.painterResource
 import com.example.R
 
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
 fun VideoPlayerScreen(
     item: PlaylistItem,
@@ -66,6 +67,13 @@ fun VideoPlayerScreen(
     // Initialize VlcPlayerManager
     val vlcPlayerManager = remember {
         VlcPlayerManager(context)
+    }
+
+    DisposableEffect(Unit) {
+        val playbackToken = TrailerPlaybackPool.fullPlayback()
+        onDispose {
+            playbackToken.close()
+        }
     }
 
     // Netflix-style Resume/Restart Popup State

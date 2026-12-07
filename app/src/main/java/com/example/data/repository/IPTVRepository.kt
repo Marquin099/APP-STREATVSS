@@ -26,6 +26,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.withContext
@@ -99,6 +102,22 @@ class IPTVRepository(private val context: Context) {
     private val tmdbSemaphore = Semaphore(4)
     @Volatile private var isPrefetchRunning = false
 
+    private fun resolveTmdbApiKey(): String {
+        return if (BuildConfig.TMDB_API_KEY.isBlank() || BuildConfig.TMDB_API_KEY == "your_tmdb_api_key_here") {
+            "355b405bb005248e382a8b400ebab70b"
+        } else {
+            BuildConfig.TMDB_API_KEY
+        }
+    }
+
+    private val homeSectionsHelper by lazy {
+        TmdbHomeSectionsHelper(
+            client = client,
+            apiKeyProvider = ::resolveTmdbApiKey,
+            logoFinder = ::findPreferredTmdbLogo
+        )
+    }
+
     // Profiles Flow
     val allProfiles: Flow<List<UserProfile>> = profileDao.getAllProfiles()
 
@@ -109,6 +128,28 @@ class IPTVRepository(private val context: Context) {
     val trendingItemsFlow: Flow<List<PlaylistItem>> = playlistDao.getItemsByGroupName("Tendências")
     val popularItemsFlow: Flow<List<PlaylistItem>> = playlistDao.getItemsByGroupName("Os Mais Populares")
     val trailerItemsFlow: Flow<List<PlaylistItem>> = playlistDao.getItemsByGroupName("Últimos Trailers")
+
+    // Premium Home Sections StateFlows
+    private val _trendingMoviesFlow = MutableStateFlow<List<PlaylistItem>>(emptyList())
+    val trendingMoviesFlow: StateFlow<List<PlaylistItem>> = _trendingMoviesFlow.asStateFlow()
+
+    private val _trendingSeriesFlow = MutableStateFlow<List<PlaylistItem>>(emptyList())
+    val trendingSeriesFlow: StateFlow<List<PlaylistItem>> = _trendingSeriesFlow.asStateFlow()
+
+    private val _trendingAnimesFlow = MutableStateFlow<List<PlaylistItem>>(emptyList())
+    val trendingAnimesFlow: StateFlow<List<PlaylistItem>> = _trendingAnimesFlow.asStateFlow()
+
+    private val _recentlyAddedFlow = MutableStateFlow<List<PlaylistItem>>(emptyList())
+    val recentlyAddedFlow: StateFlow<List<PlaylistItem>> = _recentlyAddedFlow.asStateFlow()
+
+    private val _weeklyPopularMoviesFlow = MutableStateFlow<List<PlaylistItem>>(emptyList())
+    val weeklyPopularMoviesFlow: StateFlow<List<PlaylistItem>> = _weeklyPopularMoviesFlow.asStateFlow()
+
+    private val _kdramasFlow = MutableStateFlow<List<PlaylistItem>>(emptyList())
+    val kdramasFlow: StateFlow<List<PlaylistItem>> = _kdramasFlow.asStateFlow()
+
+    private val _upcomingMoviesFlow = MutableStateFlow<List<PlaylistItem>>(emptyList())
+    val upcomingMoviesFlow: StateFlow<List<PlaylistItem>> = _upcomingMoviesFlow.asStateFlow()
 
     suspend fun getItemsCount(): Int = playlistDao.getItemsCount()
 
@@ -1205,16 +1246,10 @@ class IPTVRepository(private val context: Context) {
                 }
             }
 
-            if (lowerClean == "james" ||
-                lowerTitle.endsWith("james") ||
-                (lowerTitle.contains("james") && !lowerTitle.contains("bond") && !lowerTitle.contains("may") && !lowerTitle.contains("brown"))
-            ) {
+            if (lowerClean == "james" || lowerTitle == "james") {
                 return 321596
             }
-            if (lowerClean == "thunder" ||
-                lowerClean == "thunder 3" ||
-                lowerTitle.contains("thunder")
-            ) {
+            if (lowerClean == "thunder" || lowerClean == "thunder 3" || lowerTitle == "thunder") {
                 return 326119
             }
         }
@@ -1243,11 +1278,12 @@ class IPTVRepository(private val context: Context) {
 
         for (i in 0 until logosArr.length()) {
             val obj = logosArr.optJSONObject(i) ?: continue
-            val filePath = obj.optString("file_path", "").trim()
-            if (filePath.isEmpty()) continue
+            val filePath = if (obj.isNull("file_path")) "" else obj.optString("file_path", "").trim()
+            if (filePath.isEmpty() || filePath.equals("null", ignoreCase = true)) continue
+            if (filePath.endsWith(".jpg", ignoreCase = true) || filePath.endsWith(".jpeg", ignoreCase = true)) continue
 
-            val lang = obj.optString("iso_639_1", "").lowercase().trim()
-            val country = obj.optString("iso_3166_1", "").uppercase().trim()
+            val lang = if (obj.isNull("iso_639_1")) "" else obj.optString("iso_639_1", "").lowercase().trim()
+            val country = if (obj.isNull("iso_3166_1")) "" else obj.optString("iso_3166_1", "").uppercase().trim()
             val voteAvg = obj.optDouble("vote_average", 0.0)
             val voteCount = obj.optInt("vote_count", 0)
             val aspectRatio = obj.optDouble("aspect_ratio", 1.0)
@@ -1258,19 +1294,21 @@ class IPTVRepository(private val context: Context) {
             // Tier 1: Português (geral ou sem restrição)
             // Tier 2: Português de Portugal (pt-PT)
             // Tier 3: Inglês (en / en-US) - SÓ E APENAS SE NÃO EXISTIR NENHUM EM PORTUGUÊS!
-            // Tier 4: Outros idiomas ou nulo
+            // Tier 4: Neutro (sem idioma / texto-universal) ou idioma original
             val tier = when {
                 (lang == "pt" && country == "BR") || lang == "pt-br" -> 0
                 lang == "pt" && country.isEmpty() -> 1
                 lang == "pt" && country != "PT" -> 1
                 (lang == "pt" && country == "PT") || lang == "pt-pt" -> 2
                 lang == "en" || lang == "en-us" -> 3
-                else -> 4
+                lang.isEmpty() -> 4
+                else -> 5
             }
 
-            // Bônus para logos horizontais (proporção típica de título 1.3 a 6.5)
+            // Bônus para logos horizontais (proporção típica de título 1.3 a 6.5) e PNG (evita falhas de fonte em SVG)
             val aspectBonus = if (aspectRatio in 1.3..6.5) 5.0 else 0.0
-            val score = (voteAvg * 2.0) + (voteCount.toDouble().coerceAtMost(10.0) * 0.5) + aspectBonus
+            val formatBonus = if (!filePath.endsWith(".svg", ignoreCase = true)) 10.0 else 0.0
+            val score = (voteAvg * 2.0) + (voteCount.toDouble().coerceAtMost(10.0) * 0.5) + aspectBonus + formatBonus
 
             candidates.add(LogoCandidate(filePath, tier, score, width))
         }
@@ -1300,8 +1338,9 @@ class IPTVRepository(private val context: Context) {
     fun getTmdbImageUrl(path: String?, size: String = "w780"): String? {
         if (path.isNullOrEmpty()) return null
         val filename = path.substringAfterLast("/")
-        if (filename.isEmpty()) return null
-        return "https://image.tmdb.org/t/p/$size/$filename"
+        if (filename.isEmpty() || filename.equals("null", ignoreCase = true)) return null
+        val effectiveSize = if (filename.endsWith(".svg", ignoreCase = true)) "original" else size
+        return "https://image.tmdb.org/t/p/$effectiveSize/$filename"
     }
 
     private fun findPreferredTmdbLogo(
@@ -1309,28 +1348,30 @@ class IPTVRepository(private val context: Context) {
         tmdbId: Int,
         apiKey: String
     ): String? {
-        val imagesUrl =
-            "https://api.themoviedb.org/3/$mediaType/$tmdbId/images" +
-                    "?api_key=$apiKey&language=pt-BR&include_image_language=pt-BR,pt,en-US,en,null"
+        val urls = listOf(
+            "https://api.themoviedb.org/3/$mediaType/$tmdbId/images?api_key=$apiKey&include_image_language=pt,en,null",
+            "https://api.themoviedb.org/3/$mediaType/$tmdbId/images?api_key=$apiKey"
+        )
 
-        try {
-            client.newCall(Request.Builder().url(imagesUrl).build()).execute().use { response ->
-                if (!response.isSuccessful) {
-                    Log.w("IPTVRepository", "TMDB images failed for id=$tmdbId: HTTP ${response.code}")
-                    return null
-                }
+        for (imagesUrl in urls) {
+            try {
+                client.newCall(Request.Builder().url(imagesUrl).build()).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        Log.w("IPTVRepository", "TMDB images failed for id=$tmdbId: HTTP ${response.code}")
+                        return@use
+                    }
 
-                val logos = JSONObject(response.body?.string().orEmpty()).optJSONArray("logos") ?: return null
-                val bestPath = selectBestTmdbLogo(logos)
-                if (bestPath != null) {
-                    return getTmdbImageUrl(bestPath, "w780")
+                    val logos = JSONObject(response.body?.string().orEmpty()).optJSONArray("logos")
+                    val bestPath = selectBestTmdbLogo(logos)
+                    if (bestPath != null) {
+                        return getTmdbImageUrl(bestPath, "w500")
+                    }
                 }
-                return null
+            } catch (e: Exception) {
+                Log.e("IPTVRepository", "Error finding preferred logo for $mediaType/$tmdbId", e)
             }
-        } catch (e: Exception) {
-            Log.e("IPTVRepository", "Error finding preferred logo for $mediaType/$tmdbId", e)
-            return null
         }
+        return null
     }
 
     fun isMetadataComplete(item: PlaylistItem): Boolean {
@@ -1415,7 +1456,11 @@ class IPTVRepository(private val context: Context) {
         }
     }
 
-    suspend fun enrichItemWithTMDB(item: PlaylistItem, updateDb: Boolean = true): PlaylistItem = withContext(Dispatchers.IO) {
+    suspend fun enrichItemWithTMDB(
+        item: PlaylistItem,
+        updateDb: Boolean = true,
+        bypassSemaphore: Boolean = false
+    ): PlaylistItem = withContext(Dispatchers.IO) {
         val correctedCleanTitle = if (item.type == "series") item.cleanSeriesName() else (item.cleanTitle ?: item.title)
         val cleanTitle = cleanTitleForSearch(correctedCleanTitle)
         val isSeries = item.type == "series" || item.groupName.contains("Série", ignoreCase = true) || item.groupName.contains("Serie", ignoreCase = true)
@@ -1425,12 +1470,8 @@ class IPTVRepository(private val context: Context) {
             return@withContext item
         }
 
-        tmdbSemaphore.withPermit {
-            val tmdbApiKey = if (BuildConfig.TMDB_API_KEY.isBlank() || BuildConfig.TMDB_API_KEY == "your_tmdb_api_key_here") {
-                "355b405bb005248e382a8b400ebab70b"
-            } else {
-                BuildConfig.TMDB_API_KEY
-            }
+        suspend fun runEnrichment(): PlaylistItem {
+            val tmdbApiKey = resolveTmdbApiKey()
             try {
                 val searchType = if (isSeries) "tv" else "movie"
 
@@ -1593,7 +1634,7 @@ class IPTVRepository(private val context: Context) {
                                     val logosArr = imagesObj.optJSONArray("logos")
                                     val bestLogo = selectBestTmdbLogo(logosArr)
                                     if (!bestLogo.isNullOrEmpty()) {
-                                        clearLogoUrl = getTmdbImageUrl(bestLogo, "w780")
+                                        clearLogoUrl = getTmdbImageUrl(bestLogo, "w500")
                                     }
                                 }
                             }
@@ -1612,7 +1653,16 @@ class IPTVRepository(private val context: Context) {
                             (item.lastMetadataUpdate in 1L until metadataValidationCutoffMs())
                     val fallbackPoster = panelInfo?.poster ?: if (hadWrongOrStaleMatch) null else (item.posterUrl ?: item.logoUrl)
                     val fallbackBackdrop = panelInfo?.backdrop ?: if (hadWrongOrStaleMatch) null else item.backdropUrl
-                    val fallbackLogo = if (hadWrongOrStaleMatch) null else (item.clearLogoUrl ?: item.titleLogoUrl ?: item.logo)
+                    val validExistingLogo = listOfNotNull(item.clearLogoUrl, item.titleLogoUrl, item.logo)
+                        .firstOrNull { cand ->
+                            val t = cand.trim()
+                            t.isNotEmpty() &&
+                                !t.equals(item.posterUrl?.trim(), ignoreCase = true) &&
+                                !t.equals(item.logoUrl?.trim(), ignoreCase = true) &&
+                                !t.equals(item.backdropUrl?.trim(), ignoreCase = true) &&
+                                !(t.contains("image.tmdb.org", ignoreCase = true) && t.endsWith(".jpg", ignoreCase = true))
+                        }
+                    val fallbackLogo = if (hadWrongOrStaleMatch) null else validExistingLogo
 
                     val year = if (dateStr.length >= 4) dateStr.substring(0, 4) else (panelInfo?.year?.take(4) ?: "")
                     val pUrl = getTmdbImageUrl(posterPath, "w500") ?: fallbackPoster ?: item.logoUrl
@@ -1640,7 +1690,7 @@ class IPTVRepository(private val context: Context) {
                     if (updateDb) {
                         playlistDao.updateItem(enriched)
                     }
-                    return@withPermit enriched
+                    return enriched
                 } else {
                     // No validated TMDB match found: NEVER poison with an unrelated TMDB title.
                     // Heal any previously poisoned TMDB cache and fall back to panel metadata.
@@ -1672,12 +1722,18 @@ class IPTVRepository(private val context: Context) {
                     if (updateDb) {
                         playlistDao.updateItem(healed)
                     }
-                    return@withPermit healed
+                    return healed
                 }
             } catch (e: Exception) {
                 Log.e("IPTVRepository", "TMDB enrichment failed for ${item.title}", e)
             }
-            item
+            return item
+        }
+
+        if (bypassSemaphore) {
+            runEnrichment()
+        } else {
+            tmdbSemaphore.withPermit { runEnrichment() }
         }
     }
 
@@ -2120,8 +2176,160 @@ class IPTVRepository(private val context: Context) {
         }
     }
 
+    suspend fun fetchHomeSectionsContent() = withContext(Dispatchers.IO) {
+        try {
+            val snapshot = homeSectionsHelper.fetchAllSectionsFast()
+            if (snapshot.trendingMovies.isNotEmpty()) _trendingMoviesFlow.value = snapshot.trendingMovies
+            if (snapshot.trendingSeries.isNotEmpty()) _trendingSeriesFlow.value = snapshot.trendingSeries
+            if (snapshot.trendingAnimes.isNotEmpty()) _trendingAnimesFlow.value = snapshot.trendingAnimes
+            if (snapshot.recentlyAdded.isNotEmpty()) _recentlyAddedFlow.value = snapshot.recentlyAdded
+            if (snapshot.weeklyPopularMovies.isNotEmpty()) _weeklyPopularMoviesFlow.value = snapshot.weeklyPopularMovies
+            if (snapshot.kdramas.isNotEmpty()) _kdramasFlow.value = snapshot.kdramas
+            if (snapshot.upcomingMovies.isNotEmpty()) _upcomingMoviesFlow.value = snapshot.upcomingMovies
+
+            // Enrich ALL visible/scrollable Home cards with transparent clear logos concurrently
+            coroutineScope {
+                launch {
+                    if (snapshot.trendingMovies.isNotEmpty()) {
+                        _trendingMoviesFlow.value = homeSectionsHelper.enrichItemsWithLogos(snapshot.trendingMovies, snapshot.trendingMovies.size)
+                    }
+                }
+                launch {
+                    if (snapshot.trendingSeries.isNotEmpty()) {
+                        _trendingSeriesFlow.value = homeSectionsHelper.enrichItemsWithLogos(snapshot.trendingSeries, snapshot.trendingSeries.size)
+                    }
+                }
+                launch {
+                    if (snapshot.trendingAnimes.isNotEmpty()) {
+                        _trendingAnimesFlow.value = homeSectionsHelper.enrichItemsWithLogos(snapshot.trendingAnimes, snapshot.trendingAnimes.size)
+                    }
+                }
+                launch {
+                    if (snapshot.recentlyAdded.isNotEmpty()) {
+                        _recentlyAddedFlow.value = homeSectionsHelper.enrichItemsWithLogos(snapshot.recentlyAdded, snapshot.recentlyAdded.size)
+                    }
+                }
+                launch {
+                    if (snapshot.weeklyPopularMovies.isNotEmpty()) {
+                        _weeklyPopularMoviesFlow.value = homeSectionsHelper.enrichItemsWithLogos(snapshot.weeklyPopularMovies, snapshot.weeklyPopularMovies.size)
+                    }
+                }
+                launch {
+                    if (snapshot.kdramas.isNotEmpty()) {
+                        _kdramasFlow.value = homeSectionsHelper.enrichItemsWithLogos(snapshot.kdramas, snapshot.kdramas.size)
+                    }
+                }
+                launch {
+                    if (snapshot.upcomingMovies.isNotEmpty()) {
+                        _upcomingMoviesFlow.value = homeSectionsHelper.enrichItemsWithLogos(snapshot.upcomingMovies, snapshot.upcomingMovies.size)
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.e("IPTVRepository", "Failed to fetch home sections content", e)
+        }
+    }
+
+    fun getCachedTitleLogo(item: PlaylistItem): String? {
+        val cached = homeSectionsHelper.getCachedQuickMeta(item)?.clearLogoUrl
+        if (!cached.isNullOrBlank()) return cached
+        return item.clearLogoUrl?.takeIf { it.isNotBlank() && !it.endsWith(".jpg", ignoreCase = true) }
+            ?: item.titleLogoUrl?.takeIf { it.isNotBlank() && !it.endsWith(".jpg", ignoreCase = true) }
+    }
+
+    suspend fun resolveDetailMetadata(item: PlaylistItem): PlaylistItem = withContext(Dispatchers.IO) {
+        val isPlaceholder = isPlaceholderUrl(item.url)
+        val cachedQuick = homeSectionsHelper.getCachedQuickMeta(item)
+        var working = if (cachedQuick != null) {
+            item.copy(
+                clearLogoUrl = item.clearLogoUrl?.takeIf { it.isNotBlank() } ?: cachedQuick.clearLogoUrl,
+                titleLogoUrl = item.titleLogoUrl?.takeIf { it.isNotBlank() } ?: cachedQuick.clearLogoUrl,
+                description = item.description?.takeIf { it.isNotBlank() } ?: cachedQuick.description
+            )
+        } else {
+            item
+        }
+
+        fun hasValidLogo(candidateItem: PlaylistItem): Boolean =
+            listOfNotNull(candidateItem.clearLogoUrl, candidateItem.titleLogoUrl).any { cand ->
+                val t = cand.trim()
+                t.isNotBlank() &&
+                    !t.equals(candidateItem.posterUrl?.trim(), ignoreCase = true) &&
+                    !t.equals(candidateItem.logoUrl?.trim(), ignoreCase = true) &&
+                    !t.equals(candidateItem.backdropUrl?.trim(), ignoreCase = true) &&
+                    !(t.contains("image.tmdb.org", ignoreCase = true) && t.endsWith(".jpg", ignoreCase = true))
+            }
+
+        // Fast direct TMDB logo lookup when tmdbId is already known (never waits behind background prefetch semaphore)
+        val knownTmdbId = working.tmdbId?.toIntOrNull()
+        if (!hasValidLogo(working) && knownTmdbId != null && knownTmdbId > 0) {
+            val mediaType = if (working.type == "series") "tv" else "movie"
+            val directLogo = try {
+                findPreferredTmdbLogo(mediaType, knownTmdbId, resolveTmdbApiKey())
+            } catch (_: Exception) {
+                null
+            }
+            if (!directLogo.isNullOrBlank()) {
+                homeSectionsHelper.cacheQuickMetaLogo(mediaType, knownTmdbId, directLogo, working.description)
+                working = working.copy(
+                    clearLogoUrl = directLogo,
+                    titleLogoUrl = directLogo
+                )
+                if (!isPlaceholder && working.id > 0) {
+                    try {
+                        playlistDao.updateItem(working)
+                    } catch (_: Exception) {}
+                }
+            }
+        }
+
+        if (!hasValidLogo(working) || !isMetadataComplete(working)) {
+            val enriched = try {
+                enrichItemWithTMDB(working, updateDb = !isPlaceholder, bypassSemaphore = true)
+            } catch (e: Exception) {
+                working
+            }
+            val resolvedId = enriched.tmdbId?.toIntOrNull()
+            val resolvedLogo = enriched.clearLogoUrl ?: enriched.titleLogoUrl
+            if (resolvedId != null && !resolvedLogo.isNullOrBlank()) {
+                val mediaType = if (enriched.type == "series") "tv" else "movie"
+                homeSectionsHelper.cacheQuickMetaLogo(mediaType, resolvedId, resolvedLogo, enriched.description)
+            }
+            working = enriched
+        }
+        working
+    }
+
+    suspend fun fetchQuickMetaForItem(item: PlaylistItem): QuickTmdbMeta? {
+        return homeSectionsHelper.fetchQuickMeta(item)
+    }
+
+    suspend fun fetchDiscoveryCollection(mode: String, param: String, title: String): List<PlaylistItem> {
+        return homeSectionsHelper.fetchDiscoveryCollection(mode, param, title)
+    }
+
+    suspend fun fetchServiceHomeSections(
+        providerId: String,
+        serviceName: String,
+        filter: ServiceHomeFilter = ServiceHomeFilter.ALL
+    ): ServiceHomeSnapshot {
+        return homeSectionsHelper.fetchServiceHomeSections(providerId, serviceName, filter)
+    }
+
+    suspend fun fetchServiceFilteredGrid(
+        providerId: String,
+        mediaType: String,
+        genreId: String? = null
+    ): List<PlaylistItem> {
+        return homeSectionsHelper.fetchServiceFilteredGrid(providerId, mediaType, genreId)
+    }
+
     suspend fun fetchTmdbTrailerKey(item: PlaylistItem): String? = withContext(Dispatchers.IO) {
-        val tmdbApiKey = "355b405bb005248e382a8b400ebab70b"
+        val cacheKey = "${item.type}_${item.tmdbId ?: ""}_${item.title.trim().lowercase()}"
+        homeSectionsHelper.trailerKeyCache[cacheKey]?.let { cached ->
+            return@withContext if (cached == "__NONE__") null else cached
+        }
+        val tmdbApiKey = resolveTmdbApiKey()
         val cleanTitle = item.getCleanPtBrTitle()
         val isSeries = item.type == "series" || item.groupName.contains("Série", ignoreCase = true)
 
@@ -2132,7 +2340,9 @@ class IPTVRepository(private val context: Context) {
         } else null
         var tmdbId = overrideId
             ?: panelInfo?.tmdbId?.toIntOrNull()
-            ?: if (item.lastMetadataUpdate >= metadataValidationCutoffMs()) item.tmdbId?.toIntOrNull() ?: 0 else 0
+            ?: if (item.lastMetadataUpdate >= metadataValidationCutoffMs() || isPlaceholderUrl(item.url)) {
+                item.tmdbId?.toIntOrNull() ?: 0
+            } else 0
 
         if (tmdbId <= 0 && !isXtreamEntry && item.url == "http://streatv.elementfx.com/get.php" && item.id in 1..999999) {
             tmdbId = item.id
@@ -2204,6 +2414,7 @@ class IPTVRepository(private val context: Context) {
                                     val key = videoObj.optString("key", "")
                                     if (site.equals("YouTube", ignoreCase = true) && key.isNotEmpty()) {
                                         if (type.equals("Trailer", ignoreCase = true)) {
+                                            homeSectionsHelper.trailerKeyCache[cacheKey] = key
                                             return@withContext key
                                         } else if (fallbackKey == null) {
                                             fallbackKey = key
@@ -2211,6 +2422,7 @@ class IPTVRepository(private val context: Context) {
                                     }
                                 }
                                 if (!fallbackKey.isNullOrEmpty()) {
+                                    homeSectionsHelper.trailerKeyCache[cacheKey] = fallbackKey
                                     return@withContext fallbackKey
                                 }
                             }
@@ -2222,6 +2434,7 @@ class IPTVRepository(private val context: Context) {
             }
         }
 
+        homeSectionsHelper.trailerKeyCache[cacheKey] = "__NONE__"
         return@withContext null
     }
 
@@ -2658,21 +2871,35 @@ class IPTVRepository(private val context: Context) {
         val correctedCleanTitle = item.cleanSeriesName()
         val cleanTitle = cleanTitleForSearch(correctedCleanTitle)
 
-        // 1. Resolve real series ID for Xtream URL mappings
+        // 1. Resolve real series ID for Xtream URL mappings (never pass dummy get.php IDs)
         val realSeries = verifyAndGetRealPlaylistItem(item)
-        val seriesId = extractXtreamStreamOrSeriesId(realSeries ?: item, isSeries = true)
+        val seriesId = if (realSeries != null && !isPlaceholderUrl(realSeries.url)) {
+            extractXtreamStreamOrSeriesId(realSeries, isSeries = true)
+        } else {
+            null
+        }
 
-        val (panelInfo, xtreamEpisodes) = if (seriesId != null) {
+        val (panelInfo, fetchedXtreamEpisodes) = if (seriesId != null) {
             fetchXtreamSeriesInfoAndEpisodes(seriesId)
         } else {
             Pair(null, emptyMap())
+        }
+
+        // Supplement with local M3U series_episode entries if Xtream map is empty
+        val xtreamEpisodes: Map<Pair<Int, Int>, String> = if (fetchedXtreamEpisodes.isNotEmpty()) {
+            fetchedXtreamEpisodes
+        } else {
+            collectLocalM3uSeriesEpisodes(realSeries?.title ?: item.title)
         }
 
         try {
             val overrideId = getOverrideTmdbId(item, cleanTitle, true)
             var tmdbId = overrideId
                 ?: panelInfo?.tmdbId?.toIntOrNull()
-                ?: if (item.lastMetadataUpdate >= metadataValidationCutoffMs()) item.tmdbId?.toIntOrNull() ?: 0 else 0
+                ?: realSeries?.tmdbId?.toIntOrNull()
+                ?: if (item.lastMetadataUpdate >= metadataValidationCutoffMs() || isPlaceholderUrl(item.url)) {
+                    item.tmdbId?.toIntOrNull() ?: 0
+                } else 0
 
             if (tmdbId == 0) {
                 val targetYear = extractValidYear(panelInfo?.year ?: item.year, item.title)
@@ -2849,48 +3076,62 @@ class IPTVRepository(private val context: Context) {
     }
 
     suspend fun findRealEpisodeItem(seriesTitle: String, seasonName: String, episodeIndex: Int, episodeTitle: String): PlaylistItem? = withContext(Dispatchers.IO) {
-        var allSeriesItems = playlistDao.getItemsByType("series_episode").firstOrNull() ?: emptyList()
+        var allSeriesItems = playlistDao.getItemsByType("series_episode").firstOrNull()
+            ?.filter { !isPlaceholderUrl(it.url) } ?: emptyList()
         if (allSeriesItems.isEmpty()) {
-            allSeriesItems = playlistDao.getItemsByType("series").firstOrNull() ?: emptyList()
+            allSeriesItems = playlistDao.getItemsByType("series").firstOrNull()
+                ?.filter { !isPlaceholderUrl(it.url) } ?: emptyList()
         }
         if (allSeriesItems.isEmpty()) return@withContext null
 
-        val cleanSeriesTitle = cleanTitleForSearch(seriesTitle).lowercase()
+        val normSeriesTitle = cleanIptvTitle(cleanTitleForSearch(seriesTitle))
+        val normRawTitle = cleanIptvTitle(seriesTitle)
         val seasonNumMatch = digitsRegex.find(seasonName)
         val seasonNum = seasonNumMatch?.value?.toIntOrNull() ?: 1
         val epNum = episodeIndex + 1
 
-        // Formato de padrões comuns em arquivos de listas IPTV
-        val s0e0Pattern = "s%02de%02d".format(seasonNum, epNum) // s01e01
-        val s_e_Pattern = "s%de%d".format(seasonNum, epNum)     // s1e1
-        val s_space_e_Pattern = "s%d e%d".format(seasonNum, epNum) // s1 e1
-        val s0_space_e0_Pattern = "s%02d e%02d".format(seasonNum, epNum) // s01 e01
-        val crossPattern = "%dx%02d".format(seasonNum, epNum) // 1x01
-        val crossPatternSimple = "%dx%d".format(seasonNum, epNum) // 1x1
-        val epWordPattern = "ep %d".format(epNum) // ep 1
-        val epWordZeroPattern = "ep %02d".format(epNum) // ep 01
-        val epFullWordPattern = "episódio %d".format(epNum) // episódio 1
-        val epFullWordZeroPattern = "episódio %02d".format(epNum) // episódio 01
+        val s0e0Pattern = "s%02de%02d".format(seasonNum, epNum)
+        val s_e_Pattern = "s%de%d".format(seasonNum, epNum)
+        val s_space_e_Pattern = "s%d e%d".format(seasonNum, epNum)
+        val s0_space_e0_Pattern = "s%02d e%02d".format(seasonNum, epNum)
+        val t0e0Pattern = "t%02de%02d".format(seasonNum, epNum)
+        val crossPattern = "%dx%02d".format(seasonNum, epNum)
+        val crossPatternSimple = "%dx%d".format(seasonNum, epNum)
+        val epWordPattern = "ep %d".format(epNum)
+        val epWordZeroPattern = "ep %02d".format(epNum)
+        val epFullWordPattern = "episodio %d".format(epNum)
+        val epFullWordZeroPattern = "episodio %02d".format(epNum)
+
+        fun matchesSeries(dbItem: PlaylistItem): Boolean {
+            val dbTitleNorm = cleanIptvTitle(dbItem.title)
+            val dbCleanNorm = cleanIptvTitle(cleanTitleForSearch(dbItem.title))
+            val dbGroupNorm = cleanIptvTitle(dbItem.groupName)
+            return listOf(normSeriesTitle, normRawTitle).filter { it.isNotBlank() }.any { query ->
+                dbTitleNorm.contains(query) ||
+                    dbCleanNorm.contains(query) ||
+                    dbGroupNorm == query ||
+                    dbGroupNorm.contains(query) ||
+                    titlesMatchFuzzy(dbItem.title, query) ||
+                    titlesMatchFuzzy(dbItem.groupName, query)
+            }
+        }
 
         val candidate = allSeriesItems.firstOrNull { item ->
-            val itemTitleLower = item.title.lowercase()
-            val containsSeriesName = itemTitleLower.contains(cleanSeriesTitle) ||
-                    cleanSeriesTitle.contains(itemTitleLower) ||
-                    cleanTitleForSearch(item.title).lowercase().contains(cleanSeriesTitle)
-
-            containsSeriesName && (
-                    itemTitleLower.contains(s0e0Pattern) ||
-                            itemTitleLower.contains(s_e_Pattern) ||
-                            itemTitleLower.contains(s_space_e_Pattern) ||
-                            itemTitleLower.contains(s0_space_e0_Pattern) ||
-                            itemTitleLower.contains(crossPattern) ||
-                            itemTitleLower.contains(crossPatternSimple) ||
-                            itemTitleLower.contains("e%02d".format(epNum)) ||
-                            (itemTitleLower.contains(epWordPattern) && itemTitleLower.contains("temporada $seasonNum")) ||
-                            (itemTitleLower.contains(epWordZeroPattern) && itemTitleLower.contains("temporada $seasonNum")) ||
-                            (itemTitleLower.contains(epFullWordPattern) && itemTitleLower.contains("temporada $seasonNum")) ||
-                            (itemTitleLower.contains(epFullWordZeroPattern) && itemTitleLower.contains("temporada $seasonNum"))
-                    )
+            val itemTitleLower = normalizeString(item.title)
+            matchesSeries(item) && (
+                itemTitleLower.contains(s0e0Pattern) ||
+                    itemTitleLower.contains(s_e_Pattern) ||
+                    itemTitleLower.contains(s_space_e_Pattern) ||
+                    itemTitleLower.contains(s0_space_e0_Pattern) ||
+                    itemTitleLower.contains(t0e0Pattern) ||
+                    itemTitleLower.contains(crossPattern) ||
+                    itemTitleLower.contains(crossPatternSimple) ||
+                    itemTitleLower.contains("e%02d".format(epNum)) ||
+                    (itemTitleLower.contains(epWordPattern) && itemTitleLower.contains("temporada $seasonNum")) ||
+                    (itemTitleLower.contains(epWordZeroPattern) && itemTitleLower.contains("temporada $seasonNum")) ||
+                    (itemTitleLower.contains(epFullWordPattern) && itemTitleLower.contains("temporada $seasonNum")) ||
+                    (itemTitleLower.contains(epFullWordZeroPattern) && itemTitleLower.contains("temporada $seasonNum"))
+                )
         }
 
         if (candidate != null) {
@@ -2899,20 +3140,17 @@ class IPTVRepository(private val context: Context) {
         }
 
         val looseCandidate = allSeriesItems.firstOrNull { item ->
-            val itemTitleLower = item.title.lowercase()
-            val containsSeriesName = itemTitleLower.contains(cleanSeriesTitle) ||
-                    cleanSeriesTitle.contains(itemTitleLower)
-
-            containsSeriesName && (
-                    itemTitleLower.contains(s0e0Pattern) ||
-                            itemTitleLower.contains(s_e_Pattern) ||
-                            itemTitleLower.contains(crossPattern) ||
-                            itemTitleLower.contains("e%02d".format(epNum)) ||
-                            itemTitleLower.contains("ep %d".format(epNum)) ||
-                            itemTitleLower.contains("ep %02d".format(epNum)) ||
-                            itemTitleLower.contains("ep%d".format(epNum)) ||
-                            itemTitleLower.contains("ep%02d".format(epNum))
-                    )
+            val itemTitleLower = normalizeString(item.title)
+            matchesSeries(item) && (
+                itemTitleLower.contains(s0e0Pattern) ||
+                    itemTitleLower.contains(s_e_Pattern) ||
+                    itemTitleLower.contains(crossPattern) ||
+                    itemTitleLower.contains("e%02d".format(epNum)) ||
+                    itemTitleLower.contains("ep %d".format(epNum)) ||
+                    itemTitleLower.contains("ep %02d".format(epNum)) ||
+                    itemTitleLower.contains("ep%d".format(epNum)) ||
+                    itemTitleLower.contains("ep%02d".format(epNum))
+                )
         }
 
         if (looseCandidate != null) {
@@ -3034,27 +3272,213 @@ class IPTVRepository(private val context: Context) {
         return fetchXtreamSeriesInfoAndEpisodes(seriesId).second
     }
 
+    private fun isPlaceholderUrl(url: String?): Boolean {
+        if (url.isNullOrBlank()) return true
+        val normalized = url.trim()
+        return normalized == "http://streatv.elementfx.com/get.php" || normalized.endsWith("/get.php")
+    }
+
+    private fun isCompatibleType(dbType: String, itemType: String): Boolean {
+        return when (itemType) {
+            "movie" -> dbType == "movie"
+            "series", "series_episode" -> dbType == "series" || dbType == "series_episode"
+            else -> dbType == itemType
+        }
+    }
+
+    private fun hasIncompatibleYear(dbItem: PlaylistItem, itemYearStr: String?): Boolean {
+        val targetYear = extractValidYear(itemYearStr, "") ?: return false
+        val dbYear = extractValidYear(dbItem.year, dbItem.title) ?: return false
+        return kotlin.math.abs(dbYear - targetYear) > 2
+    }
+
+    private fun fetchTmdbAliases(tmdbId: String, isSeries: Boolean): List<String> {
+        val apiKey = resolveTmdbApiKey()
+        val mediaType = if (isSeries) "tv" else "movie"
+        val aliases = mutableListOf<String>()
+        try {
+            val url = "https://api.themoviedb.org/3/$mediaType/$tmdbId?api_key=$apiKey&language=pt-BR&append_to_response=alternative_titles,translations"
+            client.newCall(Request.Builder().url(url).build()).execute().use { response ->
+                if (!response.isSuccessful) return emptyList()
+                val body = response.body?.string().orEmpty()
+                if (body.isBlank()) return emptyList()
+                val json = JSONObject(body)
+                if (isSeries) {
+                    json.optString("name", "").takeIf { it.isNotBlank() }?.let { aliases.add(it) }
+                    json.optString("original_name", "").takeIf { it.isNotBlank() }?.let { aliases.add(it) }
+                    val altArr = json.optJSONObject("alternative_titles")?.optJSONArray("results")
+                    if (altArr != null) {
+                        for (i in 0 until altArr.length()) {
+                            val obj = altArr.optJSONObject(i) ?: continue
+                            val iso = obj.optString("iso_3166_1", "")
+                            val t = obj.optString("title", "").trim()
+                            if (t.isNotBlank() && (iso in setOf("BR", "PT", "US", "GB") || i < 4)) {
+                                aliases.add(t)
+                            }
+                        }
+                    }
+                } else {
+                    json.optString("title", "").takeIf { it.isNotBlank() }?.let { aliases.add(it) }
+                    json.optString("original_title", "").takeIf { it.isNotBlank() }?.let { aliases.add(it) }
+                    val altArr = json.optJSONObject("alternative_titles")?.optJSONArray("titles")
+                    if (altArr != null) {
+                        for (i in 0 until altArr.length()) {
+                            val obj = altArr.optJSONObject(i) ?: continue
+                            val iso = obj.optString("iso_3166_1", "")
+                            val t = obj.optString("title", "").trim()
+                            if (t.isNotBlank() && (iso in setOf("BR", "PT", "US", "GB") || i < 4)) {
+                                aliases.add(t)
+                            }
+                        }
+                    }
+                }
+                val transArr = json.optJSONObject("translations")?.optJSONArray("translations")
+                if (transArr != null) {
+                    for (i in 0 until transArr.length()) {
+                        val tr = transArr.optJSONObject(i) ?: continue
+                        val iso639 = tr.optString("iso_639_1", "")
+                        if (iso639 == "en" || iso639 == "pt") {
+                            val data = tr.optJSONObject("data") ?: continue
+                            val field = if (isSeries) "name" else "title"
+                            data.optString(field, "").trim().takeIf { it.isNotBlank() }?.let { aliases.add(it) }
+                        }
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.w("IPTVRepository", "Failed fetching TMDB aliases for $tmdbId: ${e.message}")
+        }
+        return aliases.distinct()
+    }
+
+    private suspend fun collectLocalM3uSeriesEpisodes(seriesTitle: String): Map<Pair<Int, Int>, String> {
+        val result = mutableMapOf<Pair<Int, Int>, String>()
+        val episodes = playlistDao.getItemsByType("series_episode").firstOrNull()
+            ?.filter { !isPlaceholderUrl(it.url) } ?: return emptyMap()
+        if (episodes.isEmpty()) return emptyMap()
+        val normSeries = cleanIptvTitle(cleanTitleForSearch(seriesTitle))
+        if (normSeries.isBlank()) return emptyMap()
+        val sxeRegex = Regex("""[SsTt](\d{1,2})\s*[EeXx](\d{1,3})|(\d{1,2})x(\d{1,3})""")
+        for (ep in episodes) {
+            val matches = cleanIptvTitle(ep.title).contains(normSeries) ||
+                cleanIptvTitle(ep.groupName) == normSeries ||
+                titlesMatchFuzzy(ep.title, normSeries) ||
+                titlesMatchFuzzy(ep.groupName, normSeries)
+            if (!matches) continue
+            val m = sxeRegex.find(ep.title) ?: continue
+            val s = (m.groupValues[1].ifBlank { m.groupValues[3] }).toIntOrNull() ?: continue
+            val e = (m.groupValues[2].ifBlank { m.groupValues[4] }).toIntOrNull() ?: continue
+            result.putIfAbsent(Pair(s, e), ep.url)
+        }
+        return result
+    }
+
+    private fun mergeResolvedPanelItem(dbItem: PlaylistItem, sourceItem: PlaylistItem): PlaylistItem {
+        val sourceHasAuthTmdb = !sourceItem.tmdbId.isNullOrBlank() && sourceItem.tmdbId != dbItem.tmdbId
+        val preferredTitleLogo = if (sourceHasAuthTmdb) {
+            sourceItem.titleLogoUrl?.takeIf { it.isNotBlank() } ?: dbItem.titleLogoUrl
+        } else {
+            sourceItem.titleLogoUrl?.takeIf { it.isNotBlank() } ?: dbItem.titleLogoUrl?.takeIf { it.isNotBlank() }
+        }
+        val preferredClearLogo = if (sourceHasAuthTmdb) {
+            sourceItem.clearLogoUrl?.takeIf { it.isNotBlank() } ?: dbItem.clearLogoUrl
+        } else {
+            sourceItem.clearLogoUrl?.takeIf { it.isNotBlank() } ?: dbItem.clearLogoUrl?.takeIf { it.isNotBlank() }
+        }
+        return dbItem.copy(
+            backdropUrl = (if (sourceHasAuthTmdb) sourceItem.backdropUrl else dbItem.backdropUrl)?.takeIf { it.isNotBlank() }
+                ?: sourceItem.backdropUrl ?: dbItem.backdropUrl,
+            titleLogoUrl = preferredTitleLogo,
+            clearLogoUrl = preferredClearLogo,
+            posterUrl = (if (sourceHasAuthTmdb) sourceItem.posterUrl else dbItem.posterUrl)?.takeIf { it.isNotBlank() }
+                ?: sourceItem.posterUrl ?: dbItem.posterUrl,
+            description = dbItem.description?.takeIf { it.isNotBlank() } ?: sourceItem.description,
+            tmdbId = sourceItem.tmdbId?.takeIf { it.isNotBlank() } ?: dbItem.tmdbId,
+            year = dbItem.year?.takeIf { it.isNotBlank() } ?: sourceItem.year,
+            rating = dbItem.rating?.takeIf { it.isNotBlank() } ?: sourceItem.rating
+        )
+    }
+
     suspend fun verifyAndGetRealPlaylistItem(item: PlaylistItem): PlaylistItem? = withContext(Dispatchers.IO) {
-        val allItems = playlistDao.getAllItems().firstOrNull() ?: emptyList()
-
-        // 0. Exact ID match
-        val exactIdMatch = allItems.firstOrNull { dbItem -> dbItem.id == item.id && dbItem.url != "http://streatv.elementfx.com/get.php" && dbItem.url.isNotBlank() }
-        if (exactIdMatch != null) return@withContext exactIdMatch
-
-        if (item.url != "http://streatv.elementfx.com/get.php" && item.url.isNotBlank()) {
-            return@withContext item
+        // 0. If the item already carries a valid panel stream URL, keep its real DB entry (or itself)
+        if (!isPlaceholderUrl(item.url)) {
+            val exactIdMatch = playlistDao.getItemById(item.id)
+                ?.takeIf { !isPlaceholderUrl(it.url) && isCompatibleType(it.type, item.type) }
+            return@withContext exactIdMatch ?: item
         }
 
-        // 1. Exact title match
-        val exactMatch = allItems.firstOrNull { dbItem ->
-            dbItem.url != "http://streatv.elementfx.com/get.php" &&
-                    dbItem.url.isNotBlank() &&
-                    dbItem.type == item.type &&
-                    dbItem.title.equals(item.title, ignoreCase = true)
+        // Check by exact DB id only when type & title/tmdbId agree (guards against Room ID collisions)
+        val exactById = playlistDao.getItemById(item.id)?.takeIf { db ->
+            !isPlaceholderUrl(db.url) &&
+                isCompatibleType(db.type, item.type) &&
+                ((!item.tmdbId.isNullOrBlank() && db.tmdbId == item.tmdbId) ||
+                    cleanIptvTitle(db.title) == cleanIptvTitle(item.title))
         }
-        if (exactMatch != null) return@withContext exactMatch
+        if (exactById != null) return@withContext mergeResolvedPanelItem(exactById, item)
 
-        return@withContext item
+        // Load only real panel VOD/Series entries (never dummy TMDB placeholder rows)
+        val candidates = playlistDao.getVodAndSeriesItems()
+            .filter { !isPlaceholderUrl(it.url) && isCompatibleType(it.type, item.type) }
+        if (candidates.isEmpty()) return@withContext null
+
+        // 1. Direct TMDB ID match against panel metadata
+        val tmdbId = item.tmdbId?.trim()?.takeIf { it.isNotBlank() }
+        if (tmdbId != null) {
+            val tmdbMatch = candidates.firstOrNull { db ->
+                db.tmdbId?.trim() == tmdbId
+            }
+            if (tmdbMatch != null) return@withContext mergeResolvedPanelItem(tmdbMatch, item)
+        }
+
+        fun findByAliases(aliases: List<String>): PlaylistItem? {
+            val normalizedAliases = aliases
+                .flatMap { listOf(it, cleanTitleForSearch(it)) }
+                .map { cleanIptvTitle(it) }
+                .filter { it.isNotBlank() }
+                .distinct()
+            if (normalizedAliases.isEmpty()) return null
+
+            // Pass A: Exact normalized title match
+            val exactMatches = candidates.filter { db ->
+                val dbNorm1 = cleanIptvTitle(db.title)
+                val dbNorm2 = cleanIptvTitle(cleanTitleForSearch(db.title))
+                val dbNorm3 = db.cleanTitle?.let { cleanIptvTitle(it) }.orEmpty()
+                normalizedAliases.any { alias ->
+                    dbNorm1 == alias || dbNorm2 == alias || (dbNorm3.isNotBlank() && dbNorm3 == alias)
+                }
+            }
+            if (exactMatches.isNotEmpty()) {
+                return exactMatches.firstOrNull { !hasIncompatibleYear(it, item.year) }
+                    ?: exactMatches.first()
+            }
+
+            // Pass B: Word-level fuzzy match with year & sequel sanity
+            return candidates.firstOrNull { db ->
+                !hasIncompatibleYear(db, item.year) && aliases.any { alias ->
+                    titlesMatchFuzzy(db.title, alias) ||
+                        (!db.cleanTitle.isNullOrBlank() && titlesMatchFuzzy(db.cleanTitle, alias))
+                }
+            }
+        }
+
+        val initialAliases = listOfNotNull(
+            item.title,
+            item.cleanTitle,
+            if (item.type == "series") item.cleanSeriesName() else null
+        ).filter { it.isNotBlank() }.distinct()
+
+        findByAliases(initialAliases)?.let { return@withContext mergeResolvedPanelItem(it, item) }
+
+        // 2. Fallback: Fetch TMDB original/English/alternative titles in case panel uses English title (e.g. "Inside Out 2" vs "Divertida Mente 2")
+        if (tmdbId != null) {
+            val isSeries = item.type == "series" || item.type == "series_episode"
+            val tmdbAliases = fetchTmdbAliases(tmdbId, isSeries)
+            if (tmdbAliases.isNotEmpty()) {
+                findByAliases(tmdbAliases)?.let { return@withContext mergeResolvedPanelItem(it, item) }
+            }
+        }
+
+        return@withContext null
     }
 
     suspend fun searchTmdbSuggestions(query: String): List<PlaylistItem> = withContext(Dispatchers.IO) {

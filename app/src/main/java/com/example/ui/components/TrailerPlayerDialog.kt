@@ -1,8 +1,11 @@
 package com.example.ui.components
 
+import android.annotation.TargetApi
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.view.ViewGroup
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -157,7 +160,21 @@ fun TrailerPlayerDialog(
                                     settings.domStorageEnabled = true
                                     settings.mediaPlaybackRequiresUserGesture = false
                                     settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-                                    webViewClient = WebViewClient()
+                                    webViewClient = object : WebViewClient() {
+                                        @TargetApi(Build.VERSION_CODES.O)
+                                        override fun onRenderProcessGone(
+                                            view: WebView?,
+                                            detail: RenderProcessGoneDetail?
+                                        ): Boolean {
+                                            try {
+                                                (view?.parent as? ViewGroup)?.removeView(view)
+                                                view?.destroy()
+                                            } catch (_: Exception) {
+                                            }
+                                            onDismiss()
+                                            return true
+                                        }
+                                    }
                                     webChromeClient = WebChromeClient()
 
                                     val embedUrl = "https://www.youtube.com/embed/$youtubeKey?autoplay=1&controls=1&modestbranding=1&rel=0&enablejsapi=1"
@@ -168,6 +185,15 @@ fun TrailerPlayerDialog(
                                 val embedUrl = "https://www.youtube.com/embed/$youtubeKey?autoplay=1&controls=1&modestbranding=1&rel=0&enablejsapi=1"
                                 if (webView.url != embedUrl) {
                                     webView.loadUrl(embedUrl)
+                                }
+                            },
+                            onRelease = { webView ->
+                                try {
+                                    webView.stopLoading()
+                                    (webView.parent as? ViewGroup)?.removeView(webView)
+                                    webView.removeAllViews()
+                                    webView.destroy()
+                                } catch (_: Exception) {
                                 }
                             },
                             modifier = Modifier.fillMaxSize()

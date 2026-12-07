@@ -10,6 +10,9 @@ import com.example.data.model.CastMember
 import com.example.data.model.Episode
 import com.example.data.model.Season
 import com.example.data.repository.IPTVRepository
+import com.example.data.repository.QuickTmdbMeta
+import com.example.data.repository.ServiceHomeFilter
+import com.example.data.repository.ServiceHomeSnapshot
 import com.example.data.util.cleanSeriesName
 import com.example.data.util.groupSeriesList
 import kotlinx.coroutines.*
@@ -277,6 +280,60 @@ class IPTVViewModel(application: Application) : AndroidViewModel(application) {
         .map { list -> list.distinctBy { it.title.trim().lowercase() } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    // Premium Home Sections StateFlows
+    val homeTrendingMovies: StateFlow<List<PlaylistItem>> = repository.trendingMoviesFlow
+    val homeTrendingSeries: StateFlow<List<PlaylistItem>> = repository.trendingSeriesFlow
+    val homeTrendingAnimes: StateFlow<List<PlaylistItem>> = repository.trendingAnimesFlow
+    val homeRecentlyAdded: StateFlow<List<PlaylistItem>> = repository.recentlyAddedFlow
+    val homeWeeklyPopularMovies: StateFlow<List<PlaylistItem>> = repository.weeklyPopularMoviesFlow
+    val homeKdramas: StateFlow<List<PlaylistItem>> = repository.kdramasFlow
+    val homeUpcomingMovies: StateFlow<List<PlaylistItem>> = repository.upcomingMoviesFlow
+
+    fun getCachedTitleLogo(item: PlaylistItem): String? {
+        return repository.getCachedTitleLogo(item)
+    }
+
+    suspend fun resolveDetailMetadata(item: PlaylistItem): PlaylistItem {
+        return repository.resolveDetailMetadata(item)
+    }
+
+    suspend fun getQuickTmdbMeta(item: PlaylistItem): QuickTmdbMeta? {
+        repository.fetchQuickMetaForItem(item)?.let { return it }
+        if (item.tmdbId.isNullOrBlank()) {
+            val enriched = repository.resolveDetailMetadata(item)
+            val logo = enriched.clearLogoUrl ?: enriched.titleLogoUrl
+            if (!logo.isNullOrBlank() || !enriched.description.isNullOrBlank()) {
+                return QuickTmdbMeta(
+                    runtime = enriched.runtime,
+                    certification = null,
+                    clearLogoUrl = logo,
+                    description = enriched.description
+                )
+            }
+        }
+        return null
+    }
+
+    suspend fun fetchDiscoveryCollection(mode: String, param: String, title: String): List<PlaylistItem> {
+        return repository.fetchDiscoveryCollection(mode, param, title)
+    }
+
+    suspend fun fetchServiceHomeSections(
+        providerId: String,
+        serviceName: String,
+        filter: ServiceHomeFilter = ServiceHomeFilter.ALL
+    ): ServiceHomeSnapshot {
+        return repository.fetchServiceHomeSections(providerId, serviceName, filter)
+    }
+
+    suspend fun fetchServiceFilteredGrid(
+        providerId: String,
+        mediaType: String,
+        genreId: String? = null
+    ): List<PlaylistItem> {
+        return repository.fetchServiceFilteredGrid(providerId, mediaType, genreId)
+    }
+
     suspend fun getTmdbTrailerKey(item: PlaylistItem): String? {
         return repository.fetchTmdbTrailerKey(item)
     }
@@ -405,6 +462,7 @@ class IPTVViewModel(application: Application) : AndroidViewModel(application) {
         // Guarantee TMDB curated VODs are populated and fetch fresh real-time TMDB content
         viewModelScope.launch(Dispatchers.IO) {
             try {
+                launch { repository.fetchHomeSectionsContent() }
                 repository.populateFallbackVodsIfNeeded()
                 repository.fetchRealtimeTMDBContent()
             } catch (e: Exception) {
@@ -466,13 +524,20 @@ class IPTVViewModel(application: Application) : AndroidViewModel(application) {
 
     fun hasLoggedIn(): Boolean = repository.hasLoggedIn()
 
+    @Volatile
+    var isHeroTrailerActivelyPlaying: Boolean = false
+
     // Banner Autoplay management
     fun startBannerTimer(customTotal: Int = 0) {
         bannerJob?.cancel()
         bannerJob = viewModelScope.launch {
             while (isActive) {
                 delay(5000)
-                if (_currentScreen.value is Screen.Main && _selectedTab.value == "Inicio") {
+                if (_currentScreen.value is Screen.Main &&
+                    _selectedTab.value == "Inicio" &&
+                    _activeServiceHome.value == null &&
+                    !isHeroTrailerActivelyPlaying
+                ) {
                     val totalBanners = if (customTotal > 0) customTotal else bannerItems.value.size
                     if (totalBanners > 0) {
                         _bannerIndex.value = (_bannerIndex.value + 1) % totalBanners
@@ -603,6 +668,10 @@ class IPTVViewModel(application: Application) : AndroidViewModel(application) {
             _selectedTab.value = tab
             focusedCategoryIndex = 0
             mainScrollPosition = 0
+            homeFocusedSectionId = "hero_banner"
+            homeFocusedItemIndex = 0
+            lastClickedItemId = null
+            _activeServiceHome.value = null
             channelsGridScrollIndex = 0
             channelsGridScrollOffset = 0
         }
@@ -614,10 +683,45 @@ class IPTVViewModel(application: Application) : AndroidViewModel(application) {
 
     private var previousScreen: Screen? = null
     var mainScrollPosition: Int = 0
+    var homeFocusedSectionId: String = "hero_banner"
+    var homeFocusedItemIndex: Int = 0
     var channelsGridScrollIndex: Int = 0
     var channelsGridScrollOffset: Int = 0
     var lastClickedItemId: Int? = null
     var redirectDetailOnPlayerExit: PlaylistItem? = null
+
+    private val _homeFocusResetTick = MutableStateFlow(0)
+    val homeFocusResetTick: StateFlow<Int> = _homeFocusResetTick.asStateFlow()
+
+    fun triggerHomeResetToNavBar() {
+        homeFocusedSectionId = "hero_banner"
+        homeFocusedItemIndex = 0
+        lastClickedItemId = null
+        mainScrollPosition = 0
+        _homeFocusResetTick.value = _homeFocusResetTick.value + 1
+    }
+
+    // Service Home Screen State
+    private val _activeServiceHome = MutableStateFlow<Pair<String, String>?>(null)
+    val activeServiceHome: StateFlow<Pair<String, String>?> = _activeServiceHome.asStateFlow()
+    var serviceHomeScrollPosition: Int = 0
+    var serviceHomeFocusedSectionId: String = "service_hero"
+    var serviceHomeFocusedItemIndex: Int = 0
+    var serviceHomeSelectedFilter: ServiceHomeFilter = ServiceHomeFilter.ALL
+    var lastClickedServiceItemId: Int? = null
+
+    fun openServiceHome(serviceName: String, providerId: String) {
+        serviceHomeScrollPosition = 0
+        serviceHomeFocusedSectionId = "service_hero"
+        serviceHomeFocusedItemIndex = 0
+        serviceHomeSelectedFilter = ServiceHomeFilter.ALL
+        lastClickedServiceItemId = null
+        _activeServiceHome.value = serviceName to providerId
+    }
+
+    fun closeServiceHome() {
+        _activeServiceHome.value = null
+    }
 
     fun navigateTo(screen: Screen) {
         val current = _currentScreen.value

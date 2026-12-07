@@ -84,6 +84,7 @@ import com.example.data.model.UserProfile
 import com.example.data.util.EPGGenerator
 import com.example.data.util.Program
 import com.example.data.util.cleanSeriesName
+import com.example.ui.components.InlineTrailerPlayer
 import com.example.ui.components.StreaTVLogo
 import com.example.ui.viewmodel.IPTVViewModel
 import com.example.ui.viewmodel.Screen
@@ -118,6 +119,7 @@ fun MainScreen(
     val syncState by viewModel.syncState.collectAsState()
 
     val isSearchActive by viewModel.isSearchActive.collectAsState()
+    val activeServiceHome by viewModel.activeServiceHome.collectAsState()
 
     var activeTrailerKey by remember { mutableStateOf<String?>(null) }
     var activeTrailerTitle by remember { mutableStateOf("") }
@@ -170,10 +172,10 @@ fun MainScreen(
             viewModel.redirectDetailOnPlayerExit = item
             scope.launch {
                 val realMovie = viewModel.verifyAndGetRealPlaylistItem(item)
-                if (realMovie != null) {
+                if (realMovie != null && realMovie.url.isNotBlank() && !realMovie.url.endsWith("/get.php")) {
                     viewModel.navigateTo(Screen.Player(realMovie))
                 } else {
-                    viewModel.navigateTo(Screen.Player(item))
+                    viewModel.navigateTo(Screen.Detail(item, autoPlay = false))
                 }
             }
         } else {
@@ -208,7 +210,7 @@ fun MainScreen(
 
     LaunchedEffect(isContentReady) {
         if (isContentReady && viewModel.mainScrollPosition > 0) {
-            delay(150) // Tiny delay to allow full layout pass to execute
+            delay(80) // Allow layout pass to finish before card focus restoration runs
             try {
                 scrollState.scrollTo(viewModel.mainScrollPosition)
             } catch (e: Exception) {
@@ -217,11 +219,15 @@ fun MainScreen(
         }
     }
 
-    // Fast scroll to top, reset category focus, and request focus on the header tabs
+    // Fast scroll to top, reset category focus, and request focus on the Inicio header tab
     val scrollToTopAndFocusHeader: () -> Unit = {
         scope.launch {
+            if (selectedTab == "Inicio") {
+                viewModel.triggerHomeResetToNavBar()
+            }
             scrollState.scrollTo(0)
             focusedCategoryIndex = 0
+            delay(40)
             try {
                 navBarFocusRequester.requestFocus()
             } catch (e: Exception) {
@@ -230,14 +236,20 @@ fun MainScreen(
         }
     }
 
-    val isBackEnabled = scrollState.value > 0 || focusedCategoryIndex > 0 || selectedTab != "Inicio"
+    val isBackEnabled = activeServiceHome == null && !isSearchActive && (
+        scrollState.value > 0 ||
+            focusedCategoryIndex > 0 ||
+            (selectedTab == "Inicio" && viewModel.homeFocusedSectionId != "hero_banner") ||
+            selectedTab != "Inicio"
+        )
 
     BackHandler(enabled = isBackEnabled) {
-        if (scrollState.value > 0 || focusedCategoryIndex > 0) {
+        if (scrollState.value > 0 || focusedCategoryIndex > 0 || (selectedTab == "Inicio" && viewModel.homeFocusedSectionId != "hero_banner")) {
             scrollToTopAndFocusHeader()
         } else if (selectedTab != "Inicio") {
             scope.launch {
                 viewModel.setTab("Inicio")
+                delay(40)
                 try {
                     navBarFocusRequester.requestFocus()
                 } catch (e: Exception) {
@@ -259,13 +271,18 @@ fun MainScreen(
         modifier = Modifier
             .fillMaxSize()
             .onPreviewKeyEvent { keyEvent ->
-                if (keyEvent.type == KeyEventType.KeyDown) {
+                if (activeServiceHome != null || isSearchActive) {
+                    false
+                } else if (keyEvent.type == KeyEventType.KeyDown) {
                     if (keyEvent.key == Key.Escape || keyEvent.key == Key.Back) {
-                        if (scrollState.value > 0 || focusedCategoryIndex > 0) {
+                        val shouldResetToInicio = scrollState.value > 0 ||
+                            focusedCategoryIndex > 0 ||
+                            (selectedTab == "Inicio" && viewModel.homeFocusedSectionId != "hero_banner")
+                        if (shouldResetToInicio) {
                             scrollToTopAndFocusHeader()
-                            true // Consumes key event, prevents default back action
+                            true
                         } else {
-                            false // Let other back handlers handle it
+                            false
                         }
                     } else {
                         false
@@ -275,14 +292,18 @@ fun MainScreen(
                 }
             }
             .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        animatedBgColor.copy(alpha = 0.45f), // Subtle cinematic dynamic ambient glow
-                        Color(0xFF050505)
-                    ),
-                    startY = 0f,
-                    endY = 1200f
-                )
+                if (selectedTab == "Inicio") {
+                    Brush.verticalGradient(colors = listOf(Color.Black, Color.Black))
+                } else {
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            animatedBgColor.copy(alpha = 0.45f), // Subtle cinematic dynamic ambient glow
+                            Color(0xFF050505)
+                        ),
+                        startY = 0f,
+                        endY = 1200f
+                    )
+                }
             )
     ) {
         var activeFocusedItem by remember(selectedTab) { mutableStateOf<PlaylistItem?>(null) }
@@ -394,7 +415,7 @@ fun MainScreen(
                                         )
                                     }
                                     "Inicio" -> {
-                                        HomeTabContent(
+                                        PremiumHomeTabContent(
                                             viewModel = viewModel,
                                             trendingItems = trendingItems,
                                             popularItems = popularItems,
@@ -405,8 +426,7 @@ fun MainScreen(
                                             navBarFocusRequester = navBarFocusRequester,
                                             contentFocusRequester = contentFocusRequester,
                                             continueWatchingFirstItemFocusRequester = continueWatchingFirstItemFocusRequester,
-                                            trendingFirstItemFocusRequester = trendingFirstItemFocusRequester,
-                                            popularFirstItemFocusRequester = popularFirstItemFocusRequester
+                                            isHomeTabActive = selectedTab == "Inicio" && !isSearchActive
                                         )
                                     }
                                     "Minha Lista" -> {
@@ -473,6 +493,19 @@ fun MainScreen(
             onSyncClick = { viewModel.triggerManualSync() },
             onLogoutClick = { viewModel.logout() }
         )
+
+        activeServiceHome?.let { (serviceName, providerId) ->
+            ServiceHomeOverlay(
+                serviceName = serviceName,
+                providerId = providerId,
+                viewModel = viewModel,
+                onClose = { viewModel.closeServiceHome() },
+                onItemClick = { clickedItem ->
+                    viewModel.redirectDetailOnPlayerExit = clickedItem
+                    viewModel.navigateTo(Screen.Detail(clickedItem, autoPlay = false))
+                }
+            )
+        }
 
         TrailerAndLoadingDialogs(
             activeTrailerKey = activeTrailerKey,
@@ -1430,10 +1463,16 @@ private fun MainScreenTopBar(
                 .fillMaxWidth()
                 .background(
                     Brush.verticalGradient(
-                        colors = listOf(Color(0xFF050505).copy(alpha = 0.85f), Color.Transparent)
+                        colors = listOf(
+                            if (selectedTab == "Inicio") Color.Black.copy(alpha = 0.85f) else Color(0xFF050505).copy(alpha = 0.85f),
+                            Color.Transparent
+                        )
                     )
                 )
-                .padding(horizontal = 24.dp, vertical = 12.dp)
+                .padding(
+                    horizontal = if (selectedTab == "Inicio") HOME_HORIZONTAL_MARGIN else 24.dp,
+                    vertical = 12.dp
+                )
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -1940,6 +1979,10 @@ fun FeaturedHeroBanner(
     onColorExtracted: (Color) -> Unit = {},
     onUpPressed: () -> Unit = {},
     onDownPressed: () -> Unit = {},
+    isTrailerAllowed: Boolean = false,
+    isTrailerMuted: Boolean = true,
+    onToggleMute: () -> Unit = {},
+    onBannerFocusChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var isBannerFocused by remember { mutableStateOf(false) }
@@ -1991,8 +2034,8 @@ fun FeaturedHeroBanner(
     Card(
         modifier = modifier
             .fillMaxWidth()
-            .height(460.dp) // Made significantly larger and cinematic as requested!
-            .padding(horizontal = 24.dp, vertical = 12.dp)
+            .height(460.dp)
+            .padding(horizontal = HOME_HORIZONTAL_MARGIN, vertical = 12.dp)
             .bringIntoViewRequester(bringIntoViewRequester)
             .graphicsLayer {
                 scaleX = bannerScale
@@ -2002,6 +2045,7 @@ fun FeaturedHeroBanner(
             .clip(RoundedCornerShape(12.dp))
             .onFocusChanged {
                 isBannerFocused = it.isFocused
+                onBannerFocusChange(it.isFocused)
             }
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
@@ -2083,7 +2127,45 @@ fun FeaturedHeroBanner(
                     }
                 }
 
+                val isActiveHeroSlide = isTrailerAllowed && currentItem.id == item.id
+                var heroTrailerKey by remember(currentItem.id, isActiveHeroSlide) { mutableStateOf<String?>(null) }
+                var isHeroTrailerPlaying by remember(currentItem.id, isActiveHeroSlide) { mutableStateOf(false) }
+
+                LaunchedEffect(currentItem.id, isActiveHeroSlide) {
+                    heroTrailerKey = null
+                    isHeroTrailerPlaying = false
+                    if (isActiveHeroSlide) {
+                        delay(800)
+                        heroTrailerKey = viewModel.getTmdbTrailerKey(currentItem)
+                    }
+                }
+
+                DisposableEffect(isActiveHeroSlide, isHeroTrailerPlaying) {
+                    viewModel.isHeroTrailerActivelyPlaying = isActiveHeroSlide && isHeroTrailerPlaying
+                    onDispose {
+                        viewModel.isHeroTrailerActivelyPlaying = false
+                    }
+                }
+
                 Box(modifier = Modifier.fillMaxSize()) {
+
+                    // Inline Trailer Playback behind backdrop overlay inside Floating Hero Banner
+                    if (isActiveHeroSlide && !heroTrailerKey.isNullOrBlank()) {
+                        InlineTrailerPlayer(
+                            youtubeKey = heroTrailerKey!!,
+                            muted = isTrailerMuted,
+                            isActive = true,
+                            onPlaybackStarted = { isHeroTrailerPlaying = true },
+                            onPlaybackError = { isHeroTrailerPlaying = false },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+
+                    val heroBackdropAlpha by animateFloatAsState(
+                        targetValue = if (isActiveHeroSlide && isHeroTrailerPlaying) 0f else 1f,
+                        animationSpec = tween(durationMillis = 450),
+                        label = "heroBackdropFade"
+                    )
 
                     // Backdrop Image (High resolution with smart downscaling & memory cache)
                     val effectiveBackdrop = currentItem.getEffectiveBackdropUrl()
@@ -2130,7 +2212,9 @@ fun FeaturedHeroBanner(
                             model = backdropRequest,
                             contentDescription = currentItem.title,
                             contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize(),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer { alpha = heroBackdropAlpha },
                             onState = { state ->
                                 if (state is AsyncImagePainter.State.Error) {
                                     val throwable = state.result.throwable
@@ -2236,9 +2320,16 @@ fun FeaturedHeroBanner(
                         // URL falhar, a próxima é tentada antes de mostrar o título em texto.
                         val titleLogoCandidates = remember(currentItem) {
                             listOfNotNull(
-                                currentItem.titleLogoUrl?.takeIf { it.isNotBlank() },
-                                currentItem.logo?.takeIf { it.isNotBlank() },
-                                currentItem.getEffectiveTitleLogoUrl()
+                                currentItem.titleLogoUrl?.takeIf { it.isNotBlank() && !it.endsWith(".jpg", ignoreCase = true) },
+                                currentItem.clearLogoUrl?.takeIf { it.isNotBlank() && !it.endsWith(".jpg", ignoreCase = true) },
+                                currentItem.getEffectiveTitleLogoUrl(),
+                                currentItem.logo?.takeIf {
+                                    it.isNotBlank() &&
+                                    !it.endsWith(".jpg", ignoreCase = true) &&
+                                    it != currentItem.posterUrl &&
+                                    it != currentItem.logoUrl &&
+                                    it != currentItem.backdropUrl
+                                }
                             ).distinct()
                         }
                         // mutableStateOf é compatível com versões mais antigas do Compose.
@@ -2499,30 +2590,56 @@ fun FeaturedHeroBanner(
                         }
                     }
 
-                    // Aviso no canto inferior direito do cartão flutuante (estilo Netflix: Em alta no Brasil)
-                    Box(
+                    // Controles de Áudio do Trailer + Aviso "Em alta no Brasil" no canto inferior direito
+                    Row(
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
-                            .padding(end = 24.dp, bottom = 24.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(Color(0xFF141414).copy(alpha = 0.75f))
-                            .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(8.dp))
-                            .padding(horizontal = 14.dp, vertical = 8.dp)
+                            .padding(end = 24.dp, bottom = 24.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        if (isActiveHeroSlide && isHeroTrailerPlaying && !heroTrailerKey.isNullOrBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFF141414).copy(alpha = 0.78f))
+                                    .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape)
+                                    .focusProperties { canFocus = false }
+                                    .clickable { onToggleMute() },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = if (isTrailerMuted) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
+                                    contentDescription = if (isTrailerMuted) "Ativar som do trailer" else "Silenciar trailer",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color(0xFF141414).copy(alpha = 0.75f))
+                                .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(8.dp))
+                                .padding(horizontal = 14.dp, vertical = 8.dp)
                         ) {
-                            Text(
-                                text = "🔥",
-                                fontSize = 13.sp
-                            )
-                            Text(
-                                text = "Em alta no Brasil",
-                                color = Color.White,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "🔥",
+                                    fontSize = 13.sp
+                                )
+                                Text(
+                                    text = "Em alta no Brasil",
+                                    color = Color.White,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
                         }
                     }
                 }
@@ -3645,7 +3762,7 @@ fun ContinueWatchingRowSection(
                 style = MaterialTheme.typography.titleMedium,
                 color = Color.White,
                 fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 8.dp)
+                modifier = Modifier.padding(start = HOME_HORIZONTAL_MARGIN, end = HOME_HORIZONTAL_MARGIN, bottom = 8.dp)
             )
             val clickedIndex = remember(continueWatching, viewModel.lastClickedItemId) {
                 continueWatching.indexOfFirst { it.id == viewModel.lastClickedItemId }
@@ -3655,7 +3772,7 @@ fun ContinueWatchingRowSection(
 
             LazyRow(
                 state = listState,
-                contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
+                contentPadding = PaddingValues(horizontal = HOME_HORIZONTAL_MARGIN, vertical = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 itemsIndexed(continueWatching, key = { _, item -> item.id }) { index, item ->
@@ -3693,8 +3810,11 @@ fun ContinueWatchingCard(
     val coroutineScope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) {
-        if (viewModel.lastClickedItemId == item.id) {
-            focusRequester.requestFocus()
+        if (viewModel.lastClickedItemId == item.id &&
+            (viewModel.homeFocusedSectionId == "continue_watching" || viewModel.homeFocusedSectionId == "hero_banner")
+        ) {
+            delay(180)
+            runCatching { focusRequester.requestFocus() }
             viewModel.lastClickedItemId = null
             coroutineScope.launch {
                 delay(50)
@@ -4895,37 +5015,56 @@ private fun String?.isValidScreenTitleLogoCandidate(item: PlaylistItem): Boolean
     return true
 }
 
+private fun String.toScreenValidLogoTmdbUrl(): String {
+    if (this.contains("image.tmdb.org/t/p/")) {
+        val filename = this.substringAfterLast("/")
+        if (filename.isNotEmpty()) {
+            val size = when {
+                filename.endsWith(".svg", ignoreCase = true) -> "original"
+                this.contains("/original/") -> "original"
+                else -> "w500"
+            }
+            return "https://image.tmdb.org/t/p/$size/$filename"
+        }
+    }
+    return this
+}
+
 fun PlaylistItem.getEffectiveTitleLogoUrl(): String? {
-    if (titleLogoUrl.isValidScreenTitleLogoCandidate(this)) return titleLogoUrl!!.trim()
-    if (clearLogoUrl.isValidScreenTitleLogoCandidate(this)) return clearLogoUrl!!.trim()
+    if (titleLogoUrl.isValidScreenTitleLogoCandidate(this)) return titleLogoUrl!!.trim().toScreenValidLogoTmdbUrl()
+    if (clearLogoUrl.isValidScreenTitleLogoCandidate(this)) return clearLogoUrl!!.trim().toScreenValidLogoTmdbUrl()
     if (logo.isValidScreenTitleLogoCandidate(this) &&
         (logo!!.endsWith(".png", ignoreCase = true) ||
             logo.endsWith(".svg", ignoreCase = true) ||
             logo.contains("clearlogo", ignoreCase = true) ||
             logo.contains("image.tmdb.org", ignoreCase = true))
     ) {
-        return logo.trim()
+        return logo.trim().toScreenValidLogoTmdbUrl()
     }
 
-    return when {
-        title.contains("Passageiro do Mal", ignoreCase = true) || title.contains("Passenger", ignoreCase = true) -> "https://image.tmdb.org/t/p/original/2wdMrwQHQ28q69IMvqmc3SUAL8W.png"
-        title.contains("Obsessão", ignoreCase = true) -> "https://image.tmdb.org/t/p/original/iJLKPeerez9GGa9kwtYsu6rsSla.png"
-        title.contains("Pradaria", ignoreCase = true) -> "https://image.tmdb.org/t/p/original/rpNau5FSkTtAVCVORJpqUmSXAHJ.png"
-        title.contains("Furious", ignoreCase = true) -> "https://image.tmdb.org/t/p/original/msFWTNrFwfjsHKnMxDUexR9uofh.png"
-        title.contains("Moana", ignoreCase = true) -> "https://image.tmdb.org/t/p/original/megWWuC8tSODx90i0gP0fVM1wVo.png"
-        title.contains("Demônio", ignoreCase = true) -> "https://image.tmdb.org/t/p/original/4jzFpQg7D0AB5GQq3lp8k4HTYxE.png"
-        title.contains("Odisseia", ignoreCase = true) -> "https://image.tmdb.org/t/p/original/jpLOFTHacWoxCTCLRePVlLHxrbo.png"
-        title.contains("Perder", ignoreCase = true) -> "https://image.tmdb.org/t/p/original/3pzH42BKQ0z30fM9DPwSewvWYLS.png"
-        title.contains("Backrooms", ignoreCase = true) -> "https://image.tmdb.org/t/p/original/oHP5aXQ4gg15t9EsBhgKENeCKdG.png"
-        title.contains("Rua", ignoreCase = true) || title.contains("Oak Street", ignoreCase = true) -> "https://image.tmdb.org/t/p/original/e0HtKXHvWKFiYmzP3G8xLo7jo5B.png"
-        title.contains("Hope", ignoreCase = true) -> "https://image.tmdb.org/t/p/original/iEYvlw4yqSp9Ck6Iz90V31QSD7D.png"
-        title.contains("Jackass", ignoreCase = true) -> "https://image.tmdb.org/t/p/original/zdzXhbQgjOQzrQ6Yq5kWepYw7MJ.png"
-        title.contains("Cinzenta", ignoreCase = true) -> "https://image.tmdb.org/t/p/original/9w0aK6Vs1YqSp13EhrlZVQ4TJ1u.png"
-        title.contains("Prazer", ignoreCase = true) -> "https://image.tmdb.org/t/p/original/gAwgHNn9bgNefFEzv2sY6Q2BRVo.png"
-        title.contains("Dragão", ignoreCase = true) || title.contains("Dragon", ignoreCase = true) -> "https://image.tmdb.org/t/p/original/vIprMXDcEruwpW4aL5PMTQrkljb.png"
-        title.contains("NCIS", ignoreCase = true) -> "https://image.tmdb.org/t/p/original/lrK7KGhdytsZGAggPU2N6fPMv4y.png"
-        title.contains("Lei & Ordem", ignoreCase = true) || title.contains("Law & Order", ignoreCase = true) -> "https://image.tmdb.org/t/p/original/rj1CuaIo5BYr9XxlLztZMnWP3YT.png"
-        title.contains("Rancho", ignoreCase = true) || title.contains("Dutton", ignoreCase = true) || title.contains("Yellowstone", ignoreCase = true) -> "https://image.tmdb.org/t/p/original/wQ7FFixqLXD2aOqtoiawyz7IbVx.png"
+    if (!tmdbId.isNullOrBlank() && id !in 9900..9999) {
+        return null
+    }
+
+    val norm = (cleanTitle ?: title).trim().lowercase()
+    return when (norm) {
+        "o fim da rua" -> "https://image.tmdb.org/t/p/original/e0HtKXHvWKFiYmzP3G8xLo7jo5B.png"
+        "passageiro do mal" -> "https://image.tmdb.org/t/p/original/2wdMrwQHQ28q69IMvqmc3SUAL8W.png"
+        "obsessão", "obsessao" -> "https://image.tmdb.org/t/p/original/iJLKPeerez9GGa9kwtYsu6rsSla.png"
+        "uma casa na pradaria" -> "https://image.tmdb.org/t/p/original/rpNau5FSkTtAVCVORJpqUmSXAHJ.png"
+        "the furious" -> "https://image.tmdb.org/t/p/original/msFWTNrFwfjsHKnMxDUexR9uofh.png"
+        "moana" -> "https://image.tmdb.org/t/p/original/megWWuC8tSODx90i0gP0fVM1wVo.png"
+        "a morte do demônio: em chamas", "a morte do demonio: em chamas" -> "https://image.tmdb.org/t/p/original/4jzFpQg7D0AB5GQq3lp8k4HTYxE.png"
+        "a odisseia" -> "https://image.tmdb.org/t/p/original/jpLOFTHacWoxCTCLRePVlLHxrbo.png"
+        "sem nada a perder" -> "https://image.tmdb.org/t/p/original/3pzH42BKQ0z30fM9DPwSewvWYLS.png"
+        "backrooms" -> "https://image.tmdb.org/t/p/original/oHP5aXQ4gg15t9EsBhgKENeCKdG.png"
+        "hope" -> "https://image.tmdb.org/t/p/original/iEYvlw4yqSp9Ck6Iz90V31QSD7D.png"
+        "jackass: best and last" -> "https://image.tmdb.org/t/p/original/zdzXhbQgjOQzrQ6Yq5kWepYw7MJ.png"
+        "o limite do prazer" -> "https://image.tmdb.org/t/p/original/gAwgHNn9bgNefFEzv2sY6Q2BRVo.png"
+        "a casa do dragão", "a casa do dragao", "house of the dragon" -> "https://image.tmdb.org/t/p/original/vIprMXDcEruwpW4aL5PMTQrkljb.png"
+        "ncis: investigação naval", "ncis: investigacao naval", "ncis" -> "https://image.tmdb.org/t/p/original/lrK7KGhdytsZGAggPU2N6fPMv4y.png"
+        "lei & ordem", "law & order" -> "https://image.tmdb.org/t/p/original/rj1CuaIo5BYr9XxlLztZMnWP3YT.png"
+        "rancho dutton", "yellowstone" -> "https://image.tmdb.org/t/p/original/wQ7FFixqLXD2aOqtoiawyz7IbVx.png"
         else -> null
     }
 }

@@ -43,6 +43,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import coil.compose.AsyncImagePainter
 import androidx.compose.ui.input.key.*
 import androidx.activity.compose.BackHandler
 import com.example.data.model.PlaylistItem
@@ -86,6 +87,31 @@ fun DetailScreen(
 
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
+
+    val initialCachedLogo = remember(item.id, item.titleLogoUrl, item.clearLogoUrl) {
+        viewModel.getCachedTitleLogo(item)
+    }
+    var resolvedItem by remember(item.id, item.title) {
+        mutableStateOf(
+            if (!initialCachedLogo.isNullOrBlank()) {
+                item.copy(
+                    titleLogoUrl = item.titleLogoUrl?.takeIf { it.isNotBlank() } ?: initialCachedLogo,
+                    clearLogoUrl = item.clearLogoUrl?.takeIf { it.isNotBlank() } ?: initialCachedLogo
+                )
+            } else {
+                item
+            }
+        )
+    }
+    val displayItem = resolvedItem
+
+    fun PlaylistItem.withDisplayLogos(): PlaylistItem = copy(
+        titleLogoUrl = titleLogoUrl?.takeIf { it.isNotBlank() } ?: displayItem.titleLogoUrl,
+        clearLogoUrl = clearLogoUrl?.takeIf { it.isNotBlank() } ?: displayItem.clearLogoUrl,
+        tmdbId = tmdbId?.takeIf { it.isNotBlank() } ?: displayItem.tmdbId,
+        backdropUrl = backdropUrl?.takeIf { it.isNotBlank() } ?: displayItem.backdropUrl,
+        description = description?.takeIf { it.isNotBlank() } ?: displayItem.description
+    )
 
     // Extract metadata dynamically from TMDB or local fallback
     var seasons by remember { mutableStateOf<List<Season>>(emptyList()) }
@@ -161,7 +187,37 @@ fun DetailScreen(
         val pass = creds.second ?: ""
 
         val isMockUrl = item.url.isBlank() || item.url == "http://streatv.elementfx.com/get.php" || item.url.endsWith("/get.php")
+        val resolvedRealItem = if (isMockUrl && item.type != "series") {
+            viewModel.verifyAndGetRealPlaylistItem(item)
+        } else {
+            null
+        }
         val previewCandidateUrl = when {
+            item.type == "series" -> {
+                // Series container URLs (/series/user/pass/<seriesId>.mp4) are not playable streams;
+                // only preview once a real episode playUrl is resolved.
+                val firstEpisodeUrl = seasons
+                    .firstOrNull()
+                    ?.episodes
+                    ?.firstOrNull { it.isReleased && !it.playUrl.isNullOrBlank() }
+                    ?.playUrl
+                if (!firstEpisodeUrl.isNullOrBlank() && firstEpisodeUrl != item.url && !firstEpisodeUrl.endsWith("/get.php")) {
+                    if (activeServerUrl.isNotEmpty() && user.isNotEmpty() && pass.isNotEmpty()) {
+                        com.example.ui.components.rewriteUrlWithActiveCredentials(firstEpisodeUrl, activeServerUrl, user, pass)
+                    } else {
+                        firstEpisodeUrl
+                    }
+                } else {
+                    null
+                }
+            }
+            resolvedRealItem != null && resolvedRealItem.url.isNotBlank() && !resolvedRealItem.url.endsWith("/get.php") -> {
+                if (activeServerUrl.isNotEmpty() && user.isNotEmpty() && pass.isNotEmpty()) {
+                    com.example.ui.components.rewriteUrlWithActiveCredentials(resolvedRealItem.url, activeServerUrl, user, pass)
+                } else {
+                    resolvedRealItem.url
+                }
+            }
             isMockUrl -> {
                 val samples = listOf(
                     "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4",
@@ -174,24 +230,6 @@ fun DetailScreen(
                     "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerJoyrides.mp4"
                 )
                 samples[Math.abs(item.id.hashCode()) % samples.size]
-            }
-            item.type == "series" -> {
-                // Series container URLs (/series/user/pass/<seriesId>.mp4) are not playable streams;
-                // only preview once a real episode playUrl is resolved.
-                val firstEpisodeUrl = seasons
-                    .firstOrNull()
-                    ?.episodes
-                    ?.firstOrNull { it.isReleased && !it.playUrl.isNullOrBlank() }
-                    ?.playUrl
-                if (!firstEpisodeUrl.isNullOrBlank() && firstEpisodeUrl != item.url) {
-                    if (activeServerUrl.isNotEmpty() && user.isNotEmpty() && pass.isNotEmpty()) {
-                        com.example.ui.components.rewriteUrlWithActiveCredentials(firstEpisodeUrl, activeServerUrl, user, pass)
-                    } else {
-                        firstEpisodeUrl
-                    }
-                } else {
-                    null
-                }
             }
             else -> {
                 if (activeServerUrl.isNotEmpty() && user.isNotEmpty() && pass.isNotEmpty()) {
@@ -238,6 +276,11 @@ fun DetailScreen(
             }
         }
         coroutineScope {
+            launch {
+                try {
+                    resolvedItem = viewModel.resolveDetailMetadata(item)
+                } catch (_: Exception) {}
+            }
             val sDeferred = async { viewModel.getRealSeasons(item) }
             val cDeferred = async { viewModel.getRealCast(item) }
             try {
@@ -279,12 +322,12 @@ fun DetailScreen(
         if (item.type == "series") {
             coroutineScope.launch {
                 val lastEp = viewModel.getLastWatchedEpisode(item.id)
-                if (lastEp != null) {
+                if (lastEp != null && lastEp.second.isNotBlank() && !lastEp.second.endsWith("/get.php")) {
                     vlcPlayerManager.stop()
                     viewModel.navigateTo(
                         Screen.Player(
-                            item.copy(
-                                title = "${item.title} - ${lastEp.first}",
+                            displayItem.copy(
+                                title = "${displayItem.title} - ${lastEp.first}",
                                 url = lastEp.second
                             )
                         )
@@ -294,60 +337,59 @@ fun DetailScreen(
                     val firstEp = currentSeason?.episodes?.firstOrNull { it.isReleased }
                     if (firstEp != null) {
                         val seasonName = currentSeason?.name ?: "Temporada 1"
-                        if (!firstEp.playUrl.isNullOrBlank()) {
+                        if (!firstEp.playUrl.isNullOrBlank() && !firstEp.playUrl.endsWith("/get.php")) {
                             vlcPlayerManager.stop()
                             viewModel.saveLastWatchedEpisode(item.id, "S01E01: ${firstEp.title}", firstEp.playUrl)
                             viewModel.navigateTo(
                                 Screen.Player(
-                                    item.copy(
-                                        title = "${item.title} - S01E01: ${firstEp.title}",
+                                    displayItem.copy(
+                                        title = "${displayItem.title} - S01E01: ${firstEp.title}",
                                         url = firstEp.playUrl
                                     )
                                 )
                             )
                         } else {
+                            val realSeries = viewModel.verifyAndGetRealPlaylistItem(item)
                             val realItem = viewModel.findRealEpisodeItem(item.title, seasonName, 0, firstEp.title)
-                            if (realItem != null) {
+                                ?: realSeries?.let { viewModel.findRealEpisodeItem(it.title, seasonName, 0, firstEp.title) }
+                            if (realItem != null && realItem.url.isNotBlank() && !realItem.url.endsWith("/get.php")) {
                                 vlcPlayerManager.stop()
                                 viewModel.saveLastWatchedEpisode(item.id, "S01E01: ${firstEp.title}", realItem.url)
                                 viewModel.navigateTo(
                                     Screen.Player(
-                                        realItem.copy(
-                                            title = "${item.title} - S01E01: ${firstEp.title}"
+                                        realItem.withDisplayLogos().copy(
+                                            title = "${displayItem.title} - S01E01: ${firstEp.title}"
+                                        )
+                                    )
+                                )
+                            } else if (realSeries != null && realSeries.type != "series" && realSeries.url.isNotBlank() && !realSeries.url.endsWith("/get.php")) {
+                                vlcPlayerManager.stop()
+                                viewModel.saveLastWatchedEpisode(item.id, "S01E01: ${firstEp.title}", realSeries.url)
+                                viewModel.navigateTo(
+                                    Screen.Player(
+                                        displayItem.copy(
+                                            title = "${displayItem.title} - S01E01: ${firstEp.title}",
+                                            url = realSeries.url
                                         )
                                     )
                                 )
                             } else {
-                                val realSeries = viewModel.verifyAndGetRealPlaylistItem(item)
-                                if (realSeries != null && (realSeries.type != "series" || realSeries.url != item.url)) {
-                                    vlcPlayerManager.stop()
-                                    viewModel.saveLastWatchedEpisode(item.id, "S01E01: ${firstEp.title}", realSeries.url)
-                                    viewModel.navigateTo(
-                                        Screen.Player(
-                                            item.copy(
-                                                title = "${item.title} - S01E01: ${firstEp.title}",
-                                                url = realSeries.url
-                                            )
-                                        )
-                                    )
-                                } else {
-                                    Toast.makeText(context, "Espere o Lançamento ainda nao disponivel", Toast.LENGTH_LONG).show()
-                                }
+                                Toast.makeText(context, "Série ou episódio indisponível no seu servidor IPTV", Toast.LENGTH_LONG).show()
                             }
                         }
                     } else {
-                        Toast.makeText(context, "Espere o Lançamento ainda nao disponivel", Toast.LENGTH_LONG).show()
+                        Toast.makeText(context, "Espere o Lançamento ainda não disponível", Toast.LENGTH_LONG).show()
                     }
                 }
             }
         } else {
             coroutineScope.launch {
                 val realMovie = viewModel.verifyAndGetRealPlaylistItem(item)
-                vlcPlayerManager.stop()
-                if (realMovie != null) {
-                    viewModel.navigateTo(Screen.Player(realMovie))
+                if (realMovie != null && realMovie.url.isNotBlank() && !realMovie.url.endsWith("/get.php")) {
+                    vlcPlayerManager.stop()
+                    viewModel.navigateTo(Screen.Player(realMovie.withDisplayLogos()))
                 } else {
-                    viewModel.navigateTo(Screen.Player(item))
+                    Toast.makeText(context, "Filme indisponível no seu servidor IPTV", Toast.LENGTH_LONG).show()
                 }
             }
         }
@@ -387,7 +429,7 @@ fun DetailScreen(
     ) {
         // 1. Full-screen backdrop banner (shown initially and as a fallback)
         AsyncImage(
-            model = item.backdropUrl ?: item.logoUrl,
+            model = displayItem.backdropUrl ?: displayItem.logoUrl,
             contentDescription = "Banner de fundo",
             modifier = Modifier
                 .fillMaxSize()
@@ -485,20 +527,27 @@ fun DetailScreen(
                     .padding(end = 20.dp)
             ) {
                 // Title Logo or stylized text
-                val titleLogoUrl = item.getEffectiveTitleLogoUrl()
-                if (!titleLogoUrl.isNullOrEmpty()) {
+                val titleLogoUrl = displayItem.getEffectiveTitleLogoUrl()
+                var isLogoLoadFailed by remember(titleLogoUrl) { mutableStateOf(false) }
+                if (!titleLogoUrl.isNullOrEmpty() && !isLogoLoadFailed) {
                     com.example.ui.components.LogoAsyncImage(
                         logoUrl = titleLogoUrl,
-                        contentDescription = item.title,
+                        contentDescription = displayItem.title,
                         modifier = Modifier
                             .height(70.dp)
-                            .wrapContentWidth()
+                            .widthIn(min = 120.dp, max = 320.dp)
                             .align(Alignment.Start),
-                        contentScale = ContentScale.Fit
+                        alignment = Alignment.CenterStart,
+                        contentScale = ContentScale.Fit,
+                        onState = { state ->
+                            if (state is AsyncImagePainter.State.Error) {
+                                isLogoLoadFailed = true
+                            }
+                        }
                     )
                 } else {
                     Text(
-                        text = item.title,
+                        text = displayItem.cleanTitle ?: displayItem.title,
                         fontSize = 32.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color.White,
@@ -515,14 +564,14 @@ fun DetailScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = item.getEffectiveYear(),
+                        text = displayItem.getEffectiveYear(),
                         color = Color.White.copy(alpha = 0.7f),
                         fontSize = 13.sp
                     )
 
                     // Classification/Rating
                     Text(
-                        text = "⭐ ${item.getEffectiveRating()}",
+                        text = "⭐ ${displayItem.getEffectiveRating()}",
                         color = Color(0xFFF7BD15),
                         fontWeight = FontWeight.Bold,
                         fontSize = 13.sp
@@ -535,7 +584,7 @@ fun DetailScreen(
                             .padding(horizontal = 6.dp, vertical = 2.dp)
                     ) {
                         Text(
-                            text = item.getEffectiveGenre(),
+                            text = displayItem.getEffectiveGenre(),
                             color = Color.White,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold
@@ -564,7 +613,7 @@ fun DetailScreen(
 
                 // Synopsis / Description
                 Text(
-                    text = item.getEffectiveDescription(),
+                    text = displayItem.getEffectiveDescription(),
                     color = Color.White.copy(alpha = 0.85f),
                     fontSize = 13.sp,
                     lineHeight = 18.sp,
@@ -637,7 +686,7 @@ fun DetailScreen(
                         .border(1.dp, Color.White.copy(alpha = 0.1f), RoundedCornerShape(12.dp))
                 ) {
                     AsyncImage(
-                        model = item.logoUrl ?: item.backdropUrl,
+                        model = displayItem.logoUrl ?: displayItem.backdropUrl,
                         contentDescription = "Poster",
                         modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.Crop
@@ -715,45 +764,44 @@ fun DetailScreen(
                                                 val episodeTitle = "S${String.format("%02d", selectedSeasonIndex + 1)}E${String.format("%02d", index + 1)}: ${ep.title}"
                                                 val seasonName = currentSeason?.name ?: "Temporada ${selectedSeasonIndex + 1}"
                                                 coroutineScope.launch {
-                                                    if (!ep.playUrl.isNullOrBlank()) {
+                                                    if (!ep.playUrl.isNullOrBlank() && !ep.playUrl.endsWith("/get.php")) {
                                                         vlcPlayerManager.stop()
                                                         viewModel.saveLastWatchedEpisode(item.id, episodeTitle, ep.playUrl)
                                                         viewModel.navigateTo(
                                                             Screen.Player(
-                                                                item.copy(
-                                                                    title = "${item.title} - $episodeTitle",
+                                                                displayItem.copy(
+                                                                    title = "${displayItem.title} - $episodeTitle",
                                                                     url = ep.playUrl
                                                                 )
                                                             )
                                                         )
                                                     } else {
+                                                        val realSeries = viewModel.verifyAndGetRealPlaylistItem(item)
                                                         val realItem = viewModel.findRealEpisodeItem(item.title, seasonName, index, ep.title)
-                                                        if (realItem != null) {
+                                                            ?: realSeries?.let { viewModel.findRealEpisodeItem(it.title, seasonName, index, ep.title) }
+                                                        if (realItem != null && realItem.url.isNotBlank() && !realItem.url.endsWith("/get.php")) {
                                                             vlcPlayerManager.stop()
                                                             viewModel.saveLastWatchedEpisode(item.id, episodeTitle, realItem.url)
                                                             viewModel.navigateTo(
                                                                 Screen.Player(
-                                                                    realItem.copy(
-                                                                        title = "${item.title} - $episodeTitle"
+                                                                    realItem.withDisplayLogos().copy(
+                                                                        title = "${displayItem.title} - $episodeTitle"
+                                                                    )
+                                                                )
+                                                            )
+                                                        } else if (realSeries != null && realSeries.type != "series" && realSeries.url.isNotBlank() && !realSeries.url.endsWith("/get.php")) {
+                                                            vlcPlayerManager.stop()
+                                                            viewModel.saveLastWatchedEpisode(item.id, episodeTitle, realSeries.url)
+                                                            viewModel.navigateTo(
+                                                                Screen.Player(
+                                                                    displayItem.copy(
+                                                                        title = "${displayItem.title} - $episodeTitle",
+                                                                        url = realSeries.url
                                                                     )
                                                                 )
                                                             )
                                                         } else {
-                                                            val realSeries = viewModel.verifyAndGetRealPlaylistItem(item)
-                                                            if (realSeries != null && (realSeries.type != "series" || realSeries.url != item.url)) {
-                                                                vlcPlayerManager.stop()
-                                                                viewModel.saveLastWatchedEpisode(item.id, episodeTitle, realSeries.url)
-                                                                viewModel.navigateTo(
-                                                                    Screen.Player(
-                                                                        item.copy(
-                                                                            title = "${item.title} - $episodeTitle",
-                                                                            url = realSeries.url
-                                                                        )
-                                                                    )
-                                                                )
-                                                            } else {
-                                                                Toast.makeText(context, "Espere o Lançamento ainda nao disponivel", Toast.LENGTH_LONG).show()
-                                                            }
+                                                            Toast.makeText(context, "Episódio indisponível no seu servidor IPTV", Toast.LENGTH_LONG).show()
                                                         }
                                                     }
                                                 }

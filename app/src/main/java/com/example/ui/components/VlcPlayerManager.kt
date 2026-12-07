@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.net.Uri
 import android.os.Handler
@@ -8,7 +9,6 @@ import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import com.example.R
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -25,7 +25,8 @@ import java.net.InetAddress
 class VlcPlayerManager(
     private val context: Context,
     private val loop: Boolean = false,
-    private val muted: Boolean = false
+    private val muted: Boolean = false,
+    private val useTextureView: Boolean = false
 ) {
     var libVLC: LibVLC? = null
         private set
@@ -303,13 +304,20 @@ class VlcPlayerManager(
         }
     }
 
+    @SuppressLint("ResourceType", "DiscouragedApi")
     private fun resolveSubtitleFontPath(): String? {
         try {
             val bundledFontFile = File(context.filesDir, "vlc_subtitle_font.ttf")
             if (!bundledFontFile.exists() || bundledFontFile.length() == 0L) {
-                context.resources.openRawResource(R.font.roboto).use { input ->
-                    bundledFontFile.outputStream().use { output ->
-                        input.copyTo(output)
+                val fontResId = context.resources
+                    .getIdentifier("roboto", "font", context.packageName)
+                    .takeIf { it != 0 }
+                    ?: context.resources.getIdentifier("roboto", "raw", context.packageName)
+                if (fontResId != 0) {
+                    context.resources.openRawResource(fontResId).use { input ->
+                        bundledFontFile.outputStream().use { output ->
+                            input.copyTo(output)
+                        }
                     }
                 }
             }
@@ -413,7 +421,7 @@ class VlcPlayerManager(
     fun attachVideoLayout(videoLayout: VLCVideoLayout) {
         mediaPlayer?.let { player ->
             player.detachViews()
-            player.attachViews(videoLayout, null, !muted, false)
+            player.attachViews(videoLayout, null, !muted, useTextureView)
         }
     }
 

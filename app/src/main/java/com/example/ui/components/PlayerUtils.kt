@@ -22,42 +22,62 @@ private fun String?.isValidTitleLogoCandidate(item: PlaylistItem): Boolean {
     return true
 }
 
+private fun String.toValidLogoTmdbUrl(): String {
+    if (this.contains("image.tmdb.org/t/p/")) {
+        val filename = this.substringAfterLast("/")
+        if (filename.isNotEmpty()) {
+            val size = when {
+                filename.endsWith(".svg", ignoreCase = true) -> "original"
+                this.contains("/original/") -> "original"
+                else -> "w500"
+            }
+            return "https://image.tmdb.org/t/p/$size/$filename"
+        }
+    }
+    return this
+}
+
 fun PlaylistItem.getEffectiveTitleLogoUrl(): String? {
-    if (titleLogoUrl.isValidTitleLogoCandidate(this)) return titleLogoUrl!!.toOriginalTmdbUrl()
-    if (clearLogoUrl.isValidTitleLogoCandidate(this)) return clearLogoUrl!!.toOriginalTmdbUrl()
+    if (titleLogoUrl.isValidTitleLogoCandidate(this)) return titleLogoUrl!!.toValidLogoTmdbUrl()
+    if (clearLogoUrl.isValidTitleLogoCandidate(this)) return clearLogoUrl!!.toValidLogoTmdbUrl()
     if (logo.isValidTitleLogoCandidate(this) &&
         (logo!!.endsWith(".png", ignoreCase = true) ||
             logo.endsWith(".svg", ignoreCase = true) ||
             logo.contains("clearlogo", ignoreCase = true) ||
             logo.contains("image.tmdb.org", ignoreCase = true))
     ) {
-        return logo.toOriginalTmdbUrl()
+        return logo.toValidLogoTmdbUrl()
     }
 
-    val matched = when {
-        title.contains("Cobrador", ignoreCase = true) -> "https://image.tmdb.org/t/p/original/mJDCrEFKHUqoZe4xyI8CE47pw7P.png"
-        title.contains("Passageiro do Mal", ignoreCase = true) || title.contains("Passenger", ignoreCase = true) -> "https://image.tmdb.org/t/p/original/2wdMrwQHQ28q69IMvqmc3SUAL8W.png"
-        title.contains("Obsessão", ignoreCase = true) -> "https://image.tmdb.org/t/p/original/iJLKPeerez9GGa9kwtYsu6rsSla.png"
-        title.contains("Pradaria", ignoreCase = true) -> "https://image.tmdb.org/t/p/original/rpNau5FSkTtAVCVORJpqUmSXAHJ.png"
-        title.contains("Furious", ignoreCase = true) -> "https://image.tmdb.org/t/p/original/msFWTNrFwfjsHKnMxDUexR9uofh.png"
-        title.contains("Moana", ignoreCase = true) -> "https://image.tmdb.org/t/p/original/megWWuC8tSODx90i0gP0fVM1wVo.png"
-        title.contains("Demônio", ignoreCase = true) -> "https://image.tmdb.org/t/p/original/4jzFpQg7D0AB5GQq3lp8k4HTYxE.png"
-        title.contains("Odisseia", ignoreCase = true) -> "https://image.tmdb.org/t/p/original/jpLOFTHacWoxCTCLRePVlLHxrbo.png"
-        title.contains("Perder", ignoreCase = true) -> "https://image.tmdb.org/t/p/original/3pzH42BKQ0z30fM9DPwSewvWYLS.png"
-        title.contains("Backrooms", ignoreCase = true) -> "https://image.tmdb.org/t/p/original/oHP5aXQ4gg15t9EsBhgKENeCKdG.png"
-        title.contains("Rua", ignoreCase = true) || title.contains("Oak Street", ignoreCase = true) -> "https://image.tmdb.org/t/p/original/e0HtKXHvWKFiYmzP3G8xLo7jo5B.png"
-        title.contains("Hope", ignoreCase = true) -> "https://image.tmdb.org/t/p/original/iEYvlw4yqSp9Ck6Iz90V31QSD7D.png"
-        title.contains("Jackass", ignoreCase = true) -> "https://image.tmdb.org/t/p/original/zdzXhbQgjOQzrQ6Yq5kWepYw7MJ.png"
-        title.contains("Cinzenta", ignoreCase = true) -> "https://image.tmdb.org/t/p/original/9w0aK6Vs1YqSp13EhrlZVQ4TJ1u.png"
-        title.contains("Prazer", ignoreCase = true) -> "https://image.tmdb.org/t/p/original/gAwgHNn9bgNefFEzv2sY6Q2BRVo.png"
-        title.contains("Dragão", ignoreCase = true) || title.contains("Dragon", ignoreCase = true) -> "https://image.tmdb.org/t/p/original/vIprMXDcEruwpW4aL5PMTQrkljb.png"
-        title.contains("NCIS", ignoreCase = true) -> "https://image.tmdb.org/t/p/original/lrK7KGhdytsZGAggPU2N6fPMv4y.png"
-        title.contains("Lei & Ordem", ignoreCase = true) || title.contains("Law & Order", ignoreCase = true) -> "https://image.tmdb.org/t/p/original/rj1CuaIo5BYr9XxlLztZMnWP3YT.png"
-        title.contains("Rancho", ignoreCase = true) || title.contains("Dutton", ignoreCase = true) || title.contains("Yellowstone", ignoreCase = true) -> "https://image.tmdb.org/t/p/original/wQ7FFixqLXD2aOqtoiawyz7IbVx.png"
+    // Only apply legacy demo fallbacks for un-enriched legacy placeholder entries (id 9900..9999)
+    // or exact title matches without a TMDB ID so unrelated movies never show the wrong logo.
+    if (!tmdbId.isNullOrBlank() && id !in 9900..9999) {
+        return null
+    }
+
+    val norm = (cleanTitle ?: title).trim().lowercase()
+    val matched = when (norm) {
+        "o fim da rua" -> "https://image.tmdb.org/t/p/original/e0HtKXHvWKFiYmzP3G8xLo7jo5B.png"
+        "passageiro do mal" -> "https://image.tmdb.org/t/p/original/2wdMrwQHQ28q69IMvqmc3SUAL8W.png"
+        "obsessão", "obsessao" -> "https://image.tmdb.org/t/p/original/iJLKPeerez9GGa9kwtYsu6rsSla.png"
+        "uma casa na pradaria" -> "https://image.tmdb.org/t/p/original/rpNau5FSkTtAVCVORJpqUmSXAHJ.png"
+        "the furious" -> "https://image.tmdb.org/t/p/original/msFWTNrFwfjsHKnMxDUexR9uofh.png"
+        "moana" -> "https://image.tmdb.org/t/p/original/megWWuC8tSODx90i0gP0fVM1wVo.png"
+        "a morte do demônio: em chamas", "a morte do demonio: em chamas" -> "https://image.tmdb.org/t/p/original/4jzFpQg7D0AB5GQq3lp8k4HTYxE.png"
+        "a odisseia" -> "https://image.tmdb.org/t/p/original/jpLOFTHacWoxCTCLRePVlLHxrbo.png"
+        "sem nada a perder" -> "https://image.tmdb.org/t/p/original/3pzH42BKQ0z30fM9DPwSewvWYLS.png"
+        "backrooms" -> "https://image.tmdb.org/t/p/original/oHP5aXQ4gg15t9EsBhgKENeCKdG.png"
+        "hope" -> "https://image.tmdb.org/t/p/original/iEYvlw4yqSp9Ck6Iz90V31QSD7D.png"
+        "jackass: best and last" -> "https://image.tmdb.org/t/p/original/zdzXhbQgjOQzrQ6Yq5kWepYw7MJ.png"
+        "o limite do prazer" -> "https://image.tmdb.org/t/p/original/gAwgHNn9bgNefFEzv2sY6Q2BRVo.png"
+        "a casa do dragão", "a casa do dragao", "house of the dragon" -> "https://image.tmdb.org/t/p/original/vIprMXDcEruwpW4aL5PMTQrkljb.png"
+        "ncis: investigação naval", "ncis: investigacao naval", "ncis" -> "https://image.tmdb.org/t/p/original/lrK7KGhdytsZGAggPU2N6fPMv4y.png"
+        "lei & ordem", "law & order" -> "https://image.tmdb.org/t/p/original/rj1CuaIo5BYr9XxlLztZMnWP3YT.png"
+        "rancho dutton", "yellowstone" -> "https://image.tmdb.org/t/p/original/wQ7FFixqLXD2aOqtoiawyz7IbVx.png"
         else -> null
     }
 
-    return matched?.toOriginalTmdbUrl()
+    return matched?.toValidLogoTmdbUrl()
 }
 
 fun String.toOriginalTmdbUrl(): String {
